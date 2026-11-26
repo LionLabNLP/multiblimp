@@ -11,8 +11,8 @@ of yes / (yes + no) of at least yes_rate_floor):
 Per (target, language) the rows are split into yes / no (both sides tagged,
 agreeing or not), one-side-only (two buckets, named after the roles), and
 neither, all out of the rows where the two roles actually co-occur. Rows of
-excluded treebanks are not counted, nor, for vp, rows the fit removes by the condition's rm_columns (conjoined
-arguments).
+excluded treebanks are not counted, nor rows the fit removes: those with a conjoined argument (vp, the
+condition's rm_columns) or a coordinated head (np, NP_RM_COLUMNS).
 """
 import glob
 import json
@@ -162,6 +162,7 @@ def np_counts(df: pd.DataFrame, col: str, role1: str, role2: str, feat: str) -> 
 
 def scan_np_language(parquet_path: str, stats: dict, split_head_upos: bool = False,
                      only_col: str | None = None, exclude_features=()) -> str | None:
+    from agreement_trees.npa.np_types import NP_RM_COLUMNS, drop_coordinated_heads
     lang = os.path.basename(parquet_path)[: -len(".parquet")]
     schema_names = pq.ParquetFile(parquet_path).schema_arrow.names
     schema_set = set(schema_names)
@@ -176,7 +177,8 @@ def scan_np_language(parquet_path: str, stats: dict, split_head_upos: bool = Fal
     wanted = {"HEAD_pos"} if split_head_upos else set()
     for role1, role2, feat, col in matches:
         wanted.update((col, f"{role1}_{feat}", f"{role2}_{feat}", f"{role1}_form", f"{role2}_form"))
-    df = _included(parquet_path, schema_set, [c for c in wanted if c in schema_set])
+    wanted.update(c for c in schema_names if c.startswith(NP_RM_COLUMNS))
+    df = drop_coordinated_heads(_included(parquet_path, schema_set, [c for c in wanted if c in schema_set]))
 
     for role1, role2, feat, col in matches:
         if split_head_upos and role1 == "HEAD" and "HEAD_pos" in df.columns:
@@ -206,7 +208,7 @@ def unit_key(mode: str, family: str | None, lang: str) -> str:
 
 
 # bump when a change alters which rows are counted: saved scans then count as out of date
-SCAN_COUNTS_VERSION = 3
+SCAN_COUNTS_VERSION = 4
 
 
 def scan_thresholds(scan_cfg: dict) -> dict:

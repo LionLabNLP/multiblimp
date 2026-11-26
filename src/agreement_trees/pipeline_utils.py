@@ -346,7 +346,7 @@ def agreement_bar_failure(yes: int, no: int, min_yes: int, yes_rate_floor: float
 # ---- Version stamp for the treebank feature caches (word_order and np_instances parquets, and their .empty.json sentinels). ----
 # Bump CACHE_VERSION when a change alters what extraction writes (annotation-filling rules, instance filters, ...).
 # A cache stamped with another version, or with none, counts as missing and is re-extracted.
-CACHE_VERSION = 2
+CACHE_VERSION = 3
 _KEY = b"extraction_version"
 
 

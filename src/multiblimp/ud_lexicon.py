@@ -5,8 +5,10 @@ stored whether or not they have a UniMorph counterpart, except NON_MORPHOLOGICAL
 Tokens without usable lemma/features are skipped, and rows that contradict a much more frequent
 one (same lemma and features with another form, or same lemma and form with other features) are
 dropped as annotation errors; rows that only leave out features of a much more frequent row of
-the same lemma and form are merged into it. The thresholds are ud_tables.dup_form_threshold /
-dup_feat_threshold / subset_merge_ratio in resources/data_prep_config.json.
+the same lemma and form are merged into it. Last, where almost all tokens of a (lemma, form, upos)
+state no features, its rare rows are dropped. The thresholds are ud_tables.dup_form_threshold /
+dup_feat_threshold / subset_merge_ratio / noise_min_unannotated / noise_row_share in
+resources/data_prep_config.json.
 """
 import sys
 from collections import Counter, defaultdict
@@ -46,6 +48,8 @@ def create_all_ud_tables(
     load_from_pickle=False,
     log=None,
     subset_merge_ratio: float = 10.0,
+    noise_min_unannotated: float = 0.95,
+    noise_row_share: float = 0.005,
 ):
     for lang in tqdm(sorted(ud_langs)):
         if lang in skip_langs:
@@ -65,12 +69,13 @@ def create_all_ud_tables(
         rows = collect_ud_rows(
             treebank, verbose=verbose, dup_form_threshold=dup_form_threshold,
             dup_feat_threshold=dup_feat_threshold, coverage=coverage, subset_merge_ratio=subset_merge_ratio,
+            noise_min_unannotated=noise_min_unannotated, noise_row_share=noise_row_share,
         )
         if rows:
             write_ud_table(rows, table_path(isolang))
         update_coverage(lang, "ud", finish_ud_stats(coverage))
         update_coverage(lang, "ud_table", table_coverage(table_path(isolang)))
-        counts = (lang, len({r[0] for r in rows}), len({r[1] for r in rows}), len(rows))
+        counts = (lang, len({r[0] for r in rows}), len({r[1] for r in rows}), len(rows), coverage["rows_noise"])
         if log is not None:
             log.info("\t".join(map(str, counts)))
         else:
@@ -84,12 +89,15 @@ def collect_ud_rows(
     dup_feat_threshold: float = 100.0,
     coverage: Optional[dict] = None,
     subset_merge_ratio: float = 10.0,
+    noise_min_unannotated: float = 0.95,
+    noise_row_share: float = 0.005,
 ) -> list:
     """The treebank's lexicon rows, (lemma, form, upos, {feature: value}, frequency), for
     multiblimp.ud_table.write_ud_table. coverage: a multiblimp.annotation_coverage.new_ud_stats()
     dict to fill with the token counts (every token is counted before any skip rule applies).
-    subset_merge_ratio: see merge_subset_rows."""
+    subset_merge_ratio: see merge_subset_rows; noise_*: see drop_noise_rows."""
     ud_keys = []
+    bare = Counter()   # tokens without features, per (lemma, form, upos)
 
     iterator = tqdm(treebank) if verbose else treebank
 
@@ -122,6 +130,7 @@ def collect_ud_rows(
                 continue
 
             if len(token_feats) == 0:
+                bare[lemma.lower(), form.lower(), upos] += 1
                 skip("no feats")
                 continue
 
@@ -133,6 +142,8 @@ def collect_ud_rows(
                       if f not in NON_MORPHOLOGICAL_FEATURES}
             if stored:
                 ud_keys.append((lemma.lower(), form.lower(), upos, tuple(sorted(stored.items()))))
+            else:
+                bare[lemma.lower(), form.lower(), upos] += 1
 
     # duplicate removal on (lemma, form, ("upos=<UPOS>", "Feat=Val", ...), frequency)
     ud_freqs = [
@@ -141,11 +152,14 @@ def collect_ud_rows(
     ]
     rows = []
     deduplicated = remove_duplicate_features(ud_freqs, dup_form_threshold, dup_feat_threshold)
-    for lemma, form, encoded, freq in merge_subset_rows(deduplicated, subset_merge_ratio):
+    merged = merge_subset_rows(deduplicated, subset_merge_ratio)
+    annotated = Counter(key[:3] for key in ud_keys)
+    for lemma, form, encoded, freq in drop_noise_rows(merged, bare, annotated, noise_min_unannotated, noise_row_share):
         feats = dict(part.split("=", 1) for part in encoded[1:])
         rows.append((lemma, form, encoded[0][len("upos="):], feats, freq))
     if coverage is not None:
         coverage["rows_raw"], coverage["rows"] = len(ud_freqs), len(rows)
+        coverage["rows_noise"] = len(merged) - len(rows)
     return rows
 
 
@@ -259,3 +273,21 @@ def merge_subset_rows(
                     break
     return [(lemma, form, features, freqs[i]) for i, (lemma, form, features, _) in enumerate(row_freqs)
             if not dropped[i]]
+
+
+def drop_noise_rows(
+    row_freqs: List[Tuple[str, str, tuple, int]], bare: Counter, annotated: Counter,
+    min_unannotated: float, max_row_share: float,
+) -> List[Tuple[str, str, tuple, int]]:
+    """Where at least `min_unannotated` of the tokens of a (lemma, form, upos) have no features,
+    its rows with less than `max_row_share` of all those tokens are dropped. bare / annotated:
+    tokens without / with features per (lemma, form, upos). Row order is kept."""
+    kept = []
+    for row in row_freqs:
+        lemma, form, features, freq = row
+        key = (lemma, form, features[0][len("upos="):])
+        total = bare[key] + annotated[key]
+        if bare[key] / total >= min_unannotated and freq / total < max_row_share:
+            continue
+        kept.append(row)
+    return kept

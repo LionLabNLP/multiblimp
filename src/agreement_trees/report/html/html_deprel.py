@@ -449,6 +449,7 @@ def create_html(
             background: color-mix(in srgb, var(--warn) 18%, transparent);
             border-radius: 999px; padding: 0.05rem 0.45rem; white-space: nowrap; cursor: default;
         }}
+        .cv-tag {{ font-size: 0.62rem; font-weight: 700; color: var(--text-muted); cursor: default; }}
         .dist-bar {{
             display: flex; width: 5.5rem; height: 8px; border-radius: 4px;
             overflow: hidden; background: var(--border);
@@ -625,7 +626,7 @@ def create_html(
                     <div class="cell c-base sortable" data-column="base" title="Smoothed accuracy of always predicting the majority class, before any splitting — the uninformed baseline.">Root Acc</div>
                     <div class="cell c-tree sortable" data-column="tree" title="The decision tree's accuracy on the data it was fit on: (sum of each leaf's majority count + 0.5) / (N + 1) -- smoothed once for the whole dataset, same as Root Acc, so leaves are not penalised one by one.">Train Acc</div>
                     <div class="cell c-gain sortable" data-column="gain" title="Train Acc minus Root Acc, in percentage points — how much the tree improves on always guessing the majority class on its own training data. Never negative.">Δ Acc</div>
-                    <div class="cell c-test sortable" data-column="test" title="Raw accuracy of this tree on the held-out split it was not fit on. Faded when the test split has fewer than 10 rows. Compare with Train Acc to spot overfitting.">Test Acc</div>
+                    <div class="cell c-test sortable" data-column="test" title="Raw accuracy of this tree on the held-out split it was not fit on. Small trees, marked CV, are fit on every row and show cross-validated accuracy instead. Faded when the test split has fewer than 10 rows. Compare with Train Acc to spot overfitting.">Test Acc</div>
                     <div class="cell c-raw sortable" data-column="nRaw" title="Agreeing rows in the language&#39;s data (training and held-out alike), before the leaf-confidence filter.">N RAW</div>
                     <div class="cell c-keep sortable" data-column="nKeep" title="Of N RAW, the rows in a kept leaf (held-out rows sent down the tree included) — the ones actually attempted.">N KEEP</div>
                     {bucket_header_html}
@@ -655,7 +656,7 @@ def create_html(
             <div><dt>Root Acc</dt><dd>Smoothed accuracy (+0.5 per class) of always predicting the majority class before any splitting &mdash; the root node&rsquo;s own accuracy. The uninformed baseline. Coloured on the coverage scale between 50% and 100% (teal = high).</dd></div>
             <div><dt>Train Acc</dt><dd>The decision tree&rsquo;s accuracy on its own training data: (sum of each leaf&rsquo;s majority count + 0.5) / (N + 1). Smoothed once for the whole dataset, exactly like Root Acc, so the two are directly comparable and extra leaves are not penalised one by one (the per-leaf <code>acc</code> shown on the tree page is smoothed per leaf, for the keep test, and so does not average to this). Same colour scale as Root Acc.</dd></div>
             <div><dt>Δ Acc</dt><dd>Train Acc minus Root Acc, in percentage points; never negative. Coloured on the coverage scale (teal = good) by the share of the root&rsquo;s remaining error the tree removed, i.e. gain &divide; (100% &minus; Root Acc), clamped to 0&ndash;100%. +1 point off a root accuracy of 98% is a much bigger win than +1 point off a root accuracy of 60%.</dd></div>
-            <div><dt>Test Acc</dt><dd>Raw accuracy of the same tree on the held-out split it was not fit on. Compare with Train Acc to spot overfitting: a large gap means the tree learned its training rows more than the pattern. Coloured on the same 50&ndash;100% scale, and faded (with a tooltip) when the test split has fewer than 10 rows, since that figure is then too noisy to mean much. Blank when the model has no recorded test split.</dd></div>
+            <div><dt>Test Acc</dt><dd>Raw accuracy of the same tree on the held-out split it was not fit on. Compare with Train Acc to spot overfitting: a large gap means the tree learned its training rows more than the pattern. Coloured on the same 50&ndash;100% scale, and faded (with a tooltip) when the test split has fewer than 10 rows, since that figure is then too noisy to mean much. A small tree, marked CV, has no test split: it is fit on every row, and the figure is the mean accuracy of the same fit under repeated cross-validation on those rows. Blank when the model has neither.</dd></div>
             <div><dt>N RAW</dt><dd>Agreeing rows in the language&rsquo;s data for this condition, training and held-out rows alike (the same count as Samples on the data overview), before the leaf-confidence filter. Not coloured. There's no cheap per-language reference point (like treebank size) to scale it against, and not informative enough to be worth adding one for. A language with more than zero but fewer than 10 is left out of this table entirely and listed instead, with its full label distribution, in the collapsible list above the table &mdash; still real data, just too little of it for this language &amp; condition to draw much of a conclusion from.</dd></div>
             <div><dt>N KEEP</dt><dd>Of those, the rows in a leaf that passes the leaf-confidence filter ({threshold_text}). The ones actually attempted. Held-out rows count too: they are sent down the tree and kept when their leaf is, so they can become pairs as well. Coloured on the coverage scale, as a fraction of N RAW &mdash; faded (with a hover tooltip) when N RAW is below 10, since that fraction is too noisy to mean much at that size (2/2 reads as a perfect 100% off pure small-sample luck). The colour still shows, just dimmed, rather than disappearing outright. A language whose strict pass alone wasn't enough and got a laxer retry (agreement_trees.pairs.second_chance) gets a "retried" tag under its name &mdash; N KEEP then reflects that retry's lower threshold, whether or not it produced any pairs.</dd></div>
             <div><dt>N PAIRS</dt><dd>Rows that ended up as a correctly re-inflected minimal pair. Coloured on the coverage scale, as a fraction of N KEEP, with the same under-10 fade as N KEEP above (checked against N KEEP this time, not N RAW). Clickable when example rows are available &mdash; opens the same examples modal as the bucket breakdown.</dd></div>
@@ -1104,11 +1105,13 @@ def create_html(
           : (lang.gain >= 0 ? "+" : "−") + Math.abs(lang.gain * 100).toFixed(1) + " pp";
         const baseColor = Number.isNaN(lang.base) ? "var(--text-muted)" : accuracyColor(lang.base);
         const treeColor = Number.isNaN(lang.tree) ? "var(--text-muted)" : accuracyColor(lang.tree);
-        const testText = pctText(lang.test);
+        const isCv = lang.testKind === "cv";
+        const testText = pctText(lang.test) + (isCv ? ` <span class="cv-tag">CV</span>` : "");
         const testDim = lang.testN < MIN_N_FOR_COLOR;
         const testColor = Number.isNaN(lang.test) ? "var(--text-muted)" : accuracyColor(lang.test);
         const testStyle = Number.isNaN(lang.test) ? ` style="color:${{testColor}}"`
-          : dimColorStyle(testColor, testDim, `test split has only ${{lang.testN}} rows — too small for this figure to be meaningful`, `n=${{lang.testN}} held-out rows`);
+          : dimColorStyle(testColor, testDim, `test split has only ${{lang.testN}} rows — too small for this figure to be meaningful`,
+              isCv ? `cross-validation over ${{lang.testN}} rows` : `n=${{lang.testN}} held-out rows`);
         const gainColorVal = Number.isNaN(lang.gain) ? "var(--text-muted)" : (gainColor(lang.base, lang.gain) || "var(--text-muted)");
 
         langRow.innerHTML = `

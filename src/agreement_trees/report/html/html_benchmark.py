@@ -68,6 +68,11 @@ def condition_info(cond: str) -> dict:
         return {"group": group, "label": f"{group} \u00b7 {label}" if group != "Other" else label, "tree_dir": cond,
                 "category": category, "head": shown, "feature": feature, "sort_key": key}
     roles, _, suffix = cond.partition("_")
+    if "-" not in roles:   # swap label ("ADJ_Gender"): the reinflected role and the feature; trees are per source target
+        feature = NPA_FEATURE_NAMES.get(suffix, suffix)
+        key = (ARG_ORDER.index("Noun Phrase"), NPA_ROLE_ORDER.get(roles, 9), 0, _rank(FEATURE_ORDER, feature), feature)
+        return {"group": "Noun Phrase", "label": f"Noun Phrase \u00b7 {NPA_ROLE_PROSE.get(roles, roles)} ({feature})",
+                "tree_dir": None, "category": "Noun Phrase", "head": NPA_ROLE_PROSE.get(roles, roles), "feature": feature, "sort_key": key}
     first, _, second = roles.partition("-")
     feature = NPA_FEATURE_NAMES.get(suffix, suffix)
     key = (ARG_ORDER.index("Noun Phrase"), NPA_ROLE_ORDER.get(first, 9), NPA_ROLE_ORDER.get(second, 9), NPA_FEATURE_RANK.get(suffix, 9), feature)
@@ -137,22 +142,24 @@ def controller_word(tokens, words, token_idx):
 def write_pair_files(bench_dir: str, out_dir: str) -> dict:
     """One JSON file per language (out_dir/<Language>.json) with every benchmark pair of the language, for the
     pair browser of the page: {"language", "conditions": {cond: {label, dir, roles, n}}, "pairs": [...]}. Pair keys
-    are short: c condition, id pair_id, s/w the sentence and its swapped version, fv original -> swap value,
+    are short: c condition, st source target, id pair_id, s/w the sentence and its swapped version, fv original -> swap value,
     uf swapped feature, sk swapped role, tb treebank, sid sent_id, sc second chance, ss written-form status,
     at attractor classes (the true ones joined by "+", or none), d distance in tokens, la/lb the two lemmas, ci the controller's word position(s) in s. Returns {language: number of pairs}."""
     os.makedirs(out_dir, exist_ok=True)
     columns = ["pair_id", "phenomenon", "deprel", "treebank", "sent_id", "sen_tokens", "sen", "wrong_sen", "feature_vals",
-               "swap_ufeat", "swap_kind", "second_chance", "surface_status", *[f"attractor_{k}" for k in ATTRACTOR_CLASSES], "idx_a", "idx_b", "lemma_a", "lemma_b"]
+               "swap_ufeat", "swap_kind", "source_target", "second_chance", "surface_status", *[f"attractor_{k}" for k in ATTRACTOR_CLASSES], "idx_a", "idx_b", "lemma_a", "lemma_b"]
     counts = {}
     for path in sorted(Path(bench_dir).glob("*.parquet")):
         lang = path.stem
         df = pq.read_table(path, columns=[c for c in columns if c in set(pq.ParquetFile(path).schema_arrow.names)]).to_pandas()
         conditions, pairs = {}, []
         for (cond, deprel), group in df.groupby(["phenomenon", "deprel"], sort=True):
-            roles = condition_roles(cond, deprel)
+            source = group["source_target"].iloc[0] if "source_target" in group else cond
+            roles = condition_roles(source, deprel)
             info = condition_info(cond)
             conditions[cond] = {"label": info["label"], "dir": f"features/{lang}.parquet", "roles": list(roles), "n": int(len(group))}
             for _, row in group.iterrows():
+                roles = condition_roles(row.get("source_target") or cond, deprel)   # a swap label pools role pairs
                 idx_a, idx_b = (pd.to_numeric(row.get(c), errors="coerce") for c in ("idx_a", "idx_b"))
                 gap = abs(idx_a - idx_b)
                 swapped = str(row.get("swap_kind"))
@@ -160,11 +167,11 @@ def write_pair_files(bench_dir: str, out_dir: str) -> dict:
                 controller_idx = (idx_a, idx_b)[other[0]] if len(other) == 1 else None
                 ci = controller_word(row["sen_tokens"], str(row["sen"]).split(), controller_idx) if controller_idx is not None else None
                 pairs.append({
-                    "c": cond, "id": row["pair_id"], "s": row["sen"], "w": row["wrong_sen"], "fv": row["feature_vals"],
+                    "c": cond, "st": row.get("source_target"), "id": row["pair_id"], "s": row["sen"], "w": row["wrong_sen"], "fv": row["feature_vals"],
                     "uf": row.get("swap_ufeat"), "sk": row.get("swap_kind"), "tb": row["treebank"], "sid": str(row["sent_id"]),
                     "sc": int(bool(row.get("second_chance"))), "ss": row.get("surface_status"),
                     "at": attractor_label(row), "d": None if pd.isna(gap) else int(gap),
-                    "la": row.get("lemma_a"), "lb": row.get("lemma_b"), "ci": ci,
+                    "la": row.get("lemma_a"), "lb": row.get("lemma_b"), "ci": ci, "ro": list(roles),
                 })
         clean = lambda v: None if (v is None or (isinstance(v, float) and np.isnan(v))) else v
         pairs = [{k: clean(v) for k, v in p.items()} for p in pairs]
@@ -340,6 +347,7 @@ table.cols td:first-child { white-space:nowrap; font-family:ui-monospace,monospa
 </section>
 
 <section class="card" id="conditions"><h2>Conditions</h2>
+  <p class="muted small">A noun-phrase condition names the reinflected role and the feature (such as <code>ADJ_Gender</code>) and can pool several role-pair decision trees (such as <code>HEAD-ADJ_G</code> and <code>DET-ADJ_G</code>), listed in the last column.</p>
   <div class="scroll"><table id="condTable"><thead><tr id="condHead"></tr></thead><tbody></tbody></table></div>
 </section>
 
@@ -370,8 +378,9 @@ table.cols td:first-child { white-space:nowrap; font-family:ui-monospace,monospa
   <p class="small">The benchmark is a directory with two parquet files per language, joined by <code>pair_id</code>, next to a <code>manifest.json</code> (settings, treebank counts before and after, languages left out) and a <code>stats.json</code> (the counts and distributions on this page).</p>
   <pre class="code" id="layout"></pre>
   <div class="cols-wrap"><table class="cols"><thead><tr><th>Column</th><th>Meaning</th></tr></thead><tbody>
-    <tr><td>phenomenon, deprel</td><td>The condition of the pair (such as <code>svNa</code>) and its relation (<code>nsubj</code>; empty for noun-phrase conditions).</td></tr>
-    <tr><td>pair_id</td><td>Stable id of the pair (language, condition, relation and the swapped token), the same across rebuilds with the same source.</td></tr>
+    <tr><td>phenomenon, deprel</td><td>The condition of the pair: a verb family such as <code>svNa</code> with its relation (<code>nsubj</code>), or for noun phrases the reinflected role and feature, such as <code>ADJ_Gender</code> (<code>deprel</code> empty).</td></tr>
+    <tr><td>source_target</td><td>The decision-tree target the pair comes from, such as <code>HEAD-ADJ_G</code> (for verb families the same as <code>phenomenon</code>). One noun-phrase condition can pool several.</td></tr>
+    <tr><td>pair_id</td><td>Stable id of the pair (language, source target, relation and the swapped token), the same across rebuilds with the same source.</td></tr>
     <tr><td>sen / wrong_sen</td><td>The original sentence and the sentence with the swapped word (the pair a model is scored on), as written (contractions such as <i>du</i> or <i>ins</i> restored).</td></tr>
     <tr><td>sen_hash</td><td>Hash of the original sentence, to spot edits to the treebank.</td></tr>
     <tr><td>feature_vals</td><td>Original and swapped value, such as <code>Sing -&gt; Plur</code>; <code>|</code> lists values the swapped form also spells.</td></tr>
@@ -384,7 +393,7 @@ table.cols td:first-child { white-space:nowrap; font-family:ui-monospace,monospa
     <tr><td>alt_phenomena</td><td>Other phenomena in which the same sentence pair was found; the pair is kept only under the rarest of them.</td></tr>
     <tr><td>treebank, sent_id</td><td>Where the sentence comes from.</td></tr>
   </tbody></table></div>
-  <p class="small"><code>&lt;Language&gt;.parquet</code> holds these columns plus the attractor counts, the lemmas, POS tags, order and distance of both tokens (<code>idx_a</code>/<code>idx_b</code>, <code>word_order</code>, <code>distance</code>). <code>features/&lt;Language&gt;.parquet</code> holds the same pairs with every tree and feature column of the source tables.</p>
+  <p class="small"><code>&lt;Language&gt;.parquet</code> holds these columns plus the attractor counts, the lemmas, POS tags, order and distance of both tokens (<code>idx_a</code>/<code>idx_b</code>, <code>distance</code>; <code>word_order</code> is <code>a_first</code>/<code>b_first</code> for verb families and <code>before_head</code>/<code>after_head</code> for noun phrases). <code>features/&lt;Language&gt;.parquet</code> holds the same pairs with every tree and feature column of the source tables.</p>
   <pre class="code">import pandas as pd
 pairs = pd.read_parquet("output/benchmark/German.parquet")
 pairs[["sen", "wrong_sen", "feature_vals", "phenomenon"]].head()</pre>
@@ -468,9 +477,14 @@ $('methodList').innerHTML = [
   $('provenance').textContent = `Built ${DATA.built} from ${DATA.source || 'the correct_swaps tables'}, seed ${DATA.seed}.`;
 })();
 
-function treeLink(c, lang) { return `${DATA.trees_href.replace('index.html', '')}${c.tree_dir}/${lang}.html`; }
+const treesBase = () => DATA.trees_href.replace('index.html', '');
+// a swap-label condition (ADJ_Gender) pools several source targets, each with its own tree
+const treeDirs = (c) => c.tree_dir ? [[c.tree_dir, '']] : Object.keys(c.sources || {}).sort().map(s => ['npa/' + s, s]);
+// one condition over several cells (languages): the source targets of all of them
+const pooled = (list) => ({ ...list[0], sources: Object.assign({}, ...list.map(c => c.sources || {})) });
+function treeLinks(c, lang) { return treeDirs(c).map(([d, s]) => `<a href="${treesBase()}${d}/${lang}.html">${s ? 'tree ' + esc(s) : 'decision tree'}</a>`).join(' · '); }
 function pairHash(lang, cond) { return `#pairs/${encodeURIComponent(lang)}` + (cond ? `/${encodeURIComponent(cond)}` : ''); }
-function condLink(c) { return `${DATA.trees_href.replace('index.html', '')}${c.tree_dir}/index.html`; }
+function condLinks(c, text) { return treeDirs(c).map(([d, s]) => `<a href="${treesBase()}${d}/index.html">${!s ? text : text === 'overview' ? esc(s) : `${esc(s)} (${text})`}</a>`).join(' · '); }
 
 // ---- sortable tables
 function makeTable(headId, bodyId, columns, rows, rowHtml, detailHtml) {
@@ -504,15 +518,15 @@ const setLangFilter = makeTable('langHead', 'langTable', [
   (r) => { const mine = cells.filter(c => c.lang === r.name && c.selected).sort((a, b) => b.selected - a.selected);
     return `<div class="chips">` + mine.map(c => `<span class="chip" title="${esc(c.label)}">${esc(c.cond)} <b>${c.selected}</b></span>`).join('') + `</div>` +
       `<table><thead><tr><th>Condition</th><th class="num">Available</th><th class="num">In benchmark</th><th>Pairs and decision tree</th></tr></thead><tbody>` +
-      mine.map(c => `<tr><td>${esc(c.label)}</td><td class="num">${fmt(c.available)}</td><td class="num">${fmt(c.selected)}</td><td><a href="${pairHash(r.name, c.cond)}">pairs</a> · <a href="${treeLink(c, r.name)}">decision tree</a> · <a href="${condLink(c)}">all languages</a></td></tr>`).join('') + '</tbody></table>'; });
+      mine.map(c => `<tr><td>${esc(c.label)}</td><td class="num">${fmt(c.available)}</td><td class="num">${fmt(c.selected)}</td><td><a href="${pairHash(r.name, c.cond)}">pairs</a> · ${treeLinks(c, r.name)} · ${condLinks(c, 'all languages')}</td></tr>`).join('') + '</tbody></table>'; });
 $('langFilter').addEventListener('input', (e) => setLangFilter(e.target.value));
 
 const condRows = condIds.map(id => { const mine = cells.filter(c => c.cond === id); const c0 = mine[0];
-  return { name: c0.label, id, group: c0.group, link: condLink(c0), languages: new Set(mine.filter(c => c.selected).map(c => c.lang)).size,
+  return { name: c0.label, id, group: c0.group, link: condLinks(pooled(mine), 'overview'), languages: new Set(mine.filter(c => c.selected).map(c => c.lang)).size,
     available: sum(mine.map(c => c.available)), selected: sum(mine.map(c => c.selected)) }; });
 makeTable('condHead', 'condTable', [{ key: 'name', label: 'Condition' }, { key: 'languages', label: 'Languages', num: 1 },
   { key: 'available', label: 'Available', num: 1 }, { key: 'selected', label: 'In benchmark', num: 1, sort: 1 }, { key: 'link', label: 'Decision trees' }],
-  condRows, (r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.languages}</td><td class="num">${fmt(r.available)}</td><td class="num">${fmt(r.selected)}</td><td><a href="${r.link}">overview</a></td></tr>`);
+  condRows, (r) => `<tr><td>${esc(r.name)}</td><td class="num">${r.languages}</td><td class="num">${fmt(r.available)}</td><td class="num">${fmt(r.selected)}</td><td>${r.link}</td></tr>`);
 
 // ---- pairs per language x condition: matrix (numbers under category / head / feature headers) and list
 const CATS = ['Subject', 'Object', 'Indirect Object', 'Noun Phrase', 'Other'];
@@ -537,7 +551,8 @@ function drawMatrix() {
   const tier = (list) => list.map(b => `<th class="band" colspan="${b.n}">${esc(b.n < 3 && SHORT[b.label] ? SHORT[b.label] : b.label).replace('–', '–\u200b')}</th>`).join('');
   const head = `<tr><th class="lang" rowspan="3">Language</th>${tier(bands(c => c.category, c => c.category))}<th class="total" rowspan="3">Total</th></tr>` +
     `<tr>${tier(bands(c => c.category + '|' + c.head, c => c.head))}</tr>` +
-    `<tr>${conds.map(c => `<th class="feat" title="${esc(c.label)}"><a href="${condLink(c)}">${esc(c.feature)}</a></th>`).join('')}</tr>`;
+    `<tr>${conds.map(c => { const dirs = treeDirs(pooled(inScope.filter(x => x.cond === c.cond)));   // a header pooling several trees links to none
+      return `<th class="feat" title="${esc(c.label)}">${dirs.length === 1 ? `<a href="${treesBase()}${dirs[0][0]}/index.html">${esc(c.feature)}</a>` : esc(c.feature)}</th>`; }).join('')}</tr>`;
   const body = rows.map(l => { let total = 0;
     const tds = conds.map(cd => { const c = value[l + '|' + cd.cond]; const n = c ? c[mode] : 0; total += n;
       if (!n) return '<td class="cell"></td>';
@@ -555,7 +570,7 @@ function drawList() {
   const key = view.sortKey, dir = view.sortDir;
   rows.sort((a, b) => (typeof a[key] === 'string' ? a[key].localeCompare(b[key]) : (a[key] ?? 0) - (b[key] ?? 0)) * dir || a.lang.localeCompare(b.lang) || a.order - b.order);
   $('matrixWrap').innerHTML = `<table><thead><tr>${LIST_COLUMNS.map(([k, label, num]) => `<th scope="col" class="${num ? 'num' : ''}"><button type="button" data-key="${k}">${label}</button></th>`).join('')}</tr></thead><tbody>` +
-    rows.map(r => `<tr><td>${esc(r.lang.replace(/_/g, ' '))}</td><td>${esc(r.label)}</td><td class="num">${fmt(r.selected)}</td><td class="num">${fmt(r.available)}</td><td class="num">${(100 * r.kept).toFixed(r.kept < 0.01 ? 2 : 1)}%</td><td class="num">${r.second || ''}</td><td><a href="${pairHash(r.lang, r.cond)}">pairs</a> · <a href="${treeLink(r, r.lang)}">decision tree</a> · <a href="${condLink(r)}">all languages</a></td></tr>`).join('') + '</tbody></table>';
+    rows.map(r => `<tr><td>${esc(r.lang.replace(/_/g, ' '))}</td><td>${esc(r.label)}</td><td class="num">${fmt(r.selected)}</td><td class="num">${fmt(r.available)}</td><td class="num">${(100 * r.kept).toFixed(r.kept < 0.01 ? 2 : 1)}%</td><td class="num">${r.second || ''}</td><td><a href="${pairHash(r.lang, r.cond)}">pairs</a> · ${treeLinks(r, r.lang)} · ${condLinks(r, 'all languages')}</td></tr>`).join('') + '</tbody></table>';
   $('matrixWrap').querySelector('thead').addEventListener('click', (e) => { const b = e.target.closest('button'); if (!b) return;
     if (view.sortKey === b.dataset.key) view.sortDir = -view.sortDir; else { view.sortKey = b.dataset.key; view.sortDir = ['lang', 'label', 'link'].includes(b.dataset.key) ? 1 : -1; } drawList(); });
 }
@@ -597,7 +612,7 @@ function pairCard(p) {
     p.ss && !['plain', 'mwt_elsewhere'].includes(p.ss) ? `<span class="chip">written form: ${esc(p.ss)}</span>` : ''].join(' ');
   return `<div class="pair"><div class="meta"><b>${esc(info.label || p.c)}</b><span>${esc(p.fv || '')}${p.uf ? ' (' + esc(p.uf) + ')' : ''}</span><span>${esc(p.tb)} · ${esc(p.sid)}</span>${chips}</div>` +
     `<div class="sent good"><b class="tag">✓</b>${g}</div><div class="sent bad"><b class="tag">✗</b>${bad}</div>` +
-    `<div class="foot">${esc((info.roles || ['a', 'b'])[0])}: ${esc(p.la || '–')} · ${esc((info.roles || ['a', 'b'])[1])}: ${esc(p.lb || '–')}${p.d != null ? ' · distance ' + p.d : ''} · swapped ${esc(p.sk || '')} · <span title="pair_id">${esc(p.id)}</span></div></div>`;
+    `<div class="foot">${esc((p.ro || info.roles || ['a', 'b'])[0])}: ${esc(p.la || '–')} · ${esc((p.ro || info.roles || ['a', 'b'])[1])}: ${esc(p.lb || '–')}${p.d != null ? ' · distance ' + p.d : ''} · swapped ${esc(p.sk || '')} · <span title="pair_id">${esc(p.id)}</span></div></div>`;
 }
 function drawPairs2() {
   if (!pairs.data) return;
@@ -610,7 +625,7 @@ function drawPairs2() {
   $('pCount').textContent = `${fmt(pairs.shown.length)} of ${fmt(pairs.data.pairs.length)} pairs`;
   $('pPage').textContent = `page ${pairs.page + 1} of ${pages}`; $('pPrev').disabled = pairs.page === 0; $('pNext').disabled = pairs.page >= pages - 1;
   const c = cond ? pairs.data.conditions[cond] : null, cell = cond ? cells.find(x => x.lang === pairs.lang && x.cond === cond) : null;
-  $('pLinks').innerHTML = `<a href="pairs/${encodeURIComponent(pairs.lang)}.json" download>language JSON</a>` + (cell ? ` · <a href="${treeLink(cell, pairs.lang)}">decision tree</a> · <a href="${condLink(cell)}">condition overview</a>` : '');
+  $('pLinks').innerHTML = `<a href="pairs/${encodeURIComponent(pairs.lang)}.json" download>language JSON</a>` + (cell ? ` · ${treeLinks(cell, pairs.lang)} · ${condLinks(cell, 'condition overview')}` : '');
   $('pFoot').textContent = c ? `All columns of these pairs: output/benchmark/${c.dir} (phenomenon ${cond})` : 'All columns of the pairs: output/benchmark/features/<Language>.parquet';
 }
 async function loadLanguage(lang, cond) {
@@ -638,8 +653,8 @@ $('pSecond').addEventListener('change', () => { pairs.page = 0; drawPairs2(); })
 $('pSearch').addEventListener('input', () => { pairs.page = 0; drawPairs2(); });
 $('pPrev').addEventListener('click', () => { pairs.page--; drawPairs2(); }); $('pNext').addEventListener('click', () => { pairs.page++; drawPairs2(); });
 $('pCsv').addEventListener('click', () => {
-  const cols = ['c', 'id', 's', 'w', 'fv', 'uf', 'sk', 'tb', 'sid', 'sc', 'ss', 'at', 'd', 'la', 'lb'];
-  const head = ['condition', 'pair_id', 'sentence', 'swapped_sentence', 'feature_vals', 'swap_ufeat', 'swapped_role', 'treebank', 'sent_id', 'second_chance', 'written_form_status', 'attractors', 'distance', 'lemma_a', 'lemma_b'];
+  const cols = ['c', 'st', 'id', 's', 'w', 'fv', 'uf', 'sk', 'tb', 'sid', 'sc', 'ss', 'at', 'd', 'la', 'lb'];
+  const head = ['condition', 'source_target', 'pair_id', 'sentence', 'swapped_sentence', 'feature_vals', 'swap_ufeat', 'swapped_role', 'treebank', 'sent_id', 'second_chance', 'written_form_status', 'attractors', 'distance', 'lemma_a', 'lemma_b'];
   const q = (v) => v == null ? '' : /[",\n]/.test(String(v)) ? `"${String(v).replace(/"/g, '""')}"` : v;
   const text = [head.join(',')].concat(pairs.shown.map(p => cols.map(c => q(p[c])).join(','))).join('\n') + '\n';
   const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type: 'text/csv' })); a.download = `benchmark_pairs_${pairs.lang}.csv`; a.click();
@@ -649,11 +664,11 @@ if (location.hash.startsWith('#pairs/')) routePairs(); else if (langsWithPairs.l
 // ---- marker distributions
 const MARKERS = [
   ['feature_vals', 'Original → swap value', 'the feature value of the pair and the one it was swapped to; the ten most frequent, the rest grouped'],
-  ['word_order', 'Role order', 'which of the pair\'s two tokens comes first (verb families: the verb or the subject; noun phrases: the first or second role in the pair name)'],
+  ['word_order', 'Word order', 'verb families: whether the head or its dependent comes first; noun phrases: whether the reinflected word comes before or after the noun head'],
   ['swap_kind', 'Reinflected token', 'which token of the pair was reinflected (only noun-phrase pairs of two dependents, such as determiner and adjective, can go either way)'],
   ['attractors', 'Attractors', 'tokens between the two that carry the feature, against the controller\'s value; binary classes, so a pair can be in several (shares are of all pairs)'],
-  ['pos_a', 'UPOS of the first role', 'the head for verb families'],
-  ['pos_b', 'UPOS of the second role', 'the controller (subject) for verb families'],
+  ['pos_head', 'UPOS of the head', 'the verb or auxiliary for verb families, the noun head for noun phrases'],
+  ['pos_dependent', 'UPOS of the dependent', 'the subject or object for verb families; not balanced for noun phrases (–)'],
   ['distance', 'Distance in tokens', 'between the two tokens'],
   ['length', 'Sentence length', 'characters of the written sentence'],
   ['treebank', 'Treebank', 'the largest ones; the rest are grouped'],
@@ -662,7 +677,7 @@ const MARKERS = [
   ['spacing_artifact', 'Spacing artifact', 'True: the swapped sentence writes the parts of a word as separate words although one is a bound morpheme (Amharic, Turkish, Arabic clitics); never drawn into the benchmark'],
   ['wordform_unattested', 'Written form unattested', 'True: the written form is a guess never seen in the treebanks (the swapped word sits in a contraction whose uncontracted sequence is not attested)'],
 ];
-const ROLE_LABELS = { a_first: 'first role first', b_first: 'second role first' };
+const ROLE_LABELS = { a_first: 'head first', b_first: 'dependent first', before_head: 'reinflected word before the head', after_head: 'reinflected word after the head' };
 const ORDER = { distance: ['1', '2', '3-4', '5-8', '9+'], length: ['up to 40', '41-80', '81-140', '141-240', '241+'], attractors: ['none', 'congruent', 'weakly_congruent', 'incongruent'] };
 const MULTI_LABEL = new Set(['attractors']);
 $('selLang').innerHTML = '<option value="">All languages</option>' + langNames.map(l => `<option value="${esc(l)}">${esc(l.replace(/_/g, ' '))}</option>`).join('');

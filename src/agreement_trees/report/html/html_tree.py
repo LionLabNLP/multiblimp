@@ -544,6 +544,8 @@ def _v2_build_meta(meta, leaf_threshold, keep_all=False):
         "accuracy": meta.get("accuracy", ""),
         "testAccuracy": meta.get("testAccuracy"),
         "testN": meta.get("testN"),
+        "cvAccuracy": meta.get("cvAccuracy"),
+        "cvDesign": meta.get("cvDesign"),
         "measure": meta.get("measure", "accuracy"),   # LEGACY, commented out: default "entropy"
         "nodes": meta.get("Nodes", ""),
         "depth": meta.get("Depth", ""),

@@ -57,7 +57,7 @@ def parse_fit_args(argv=None):
                         help="Redo everything downstream of the cached extraction (included/excluded "
                              "split, tree fit, minimal pairs, pages) without re-extracting.")
     parser.add_argument("--redo_pairs", action="store_true",
-                        help="Rebuild the minimal pairs and the pooled tree page from the existing fits (no refit, per-treebank "
+                        help="Rebuild the minimal pairs and the pooled tree page from the existing fits (no refit, existing per-treebank "
                              "trees reused). Pairs written by an older version are rebuilt without it.")
     parser.add_argument("--keep_unk", action="store_true",
                         help="Keep unk-labeled rows in the tree fit instead of dropping them.")
@@ -67,8 +67,9 @@ def parse_fit_args(argv=None):
     parser.add_argument("--treebanks", nargs="*", default=[],
                         help="Only these treebanks of each language ('UD_Swedish-Talbanken' or 'Talbanken'); "
                              "their rows alone form the pooled tree. Default: all selected treebanks.")
-    parser.add_argument("--skip_per_treebank", action="store_true",
-                        help="Skip the analysis-only tree per treebank.")
+    parser.add_argument("--per_treebank", action="store_true",
+                        help="Also fit the analysis-only tree per treebank. Implied by --include_excluded "
+                             "and --incl_unk_trees.")
     parser.add_argument("--include_excluded", action="store_true",
                         help="Also fit/render trees for the language's excluded treebanks (never used "
                              "for the pooled tree or minimal pairs). Needs per-treebank trees.")
@@ -87,6 +88,11 @@ def parse_fit_args(argv=None):
     args = parser.parse_args(argv)
     check_target(args.target)
     return args, config
+
+
+def want_per_treebank(args) -> bool:
+    """Per-treebank trees are opt-in; the excluded-treebank and incl.-unk trees are built by the same step."""
+    return args.per_treebank or args.include_excluded or args.incl_unk_trees
 
 
 def second_chance_config(fit_cfg: dict):
@@ -202,7 +208,7 @@ def run_vp(target: str, args, config: dict) -> None:
         force=args.force,
         drop_unk=not args.keep_unk,
         max_tasks_per_child=args.max_tasks_per_child,
-        per_treebank=not args.skip_per_treebank,
+        per_treebank=want_per_treebank(args),
         include_excluded=args.include_excluded,
         fetch_all=True,
         incl_unk=args.incl_unk_trees,
@@ -213,6 +219,7 @@ def run_vp(target: str, args, config: dict) -> None:
         min_samples_leaf=fit["min_samples_leaf"],
         max_depth=fit["max_depth"],
         test_size=fit["test_size"],
+        cv=fit.get("cv"),
         impurity=fit["impurity"],
         **kwargs,
     )
@@ -241,9 +248,10 @@ def run_np(target: str, args, config: dict) -> None:
         max_depth=fit["max_depth"],
         min_samples_leaf=fit["min_samples_leaf"],
         test_size=fit["test_size"],
+        cv=fit.get("cv"),
         leaf_threshold=fit["leaf_threshold"],
         impurity=fit["impurity"],
-        per_treebank=not args.skip_per_treebank,
+        per_treebank=want_per_treebank(args),
         include_excluded=args.include_excluded,
         second_chance=second_chance_config(fit),
         build_index=not args.no_index,

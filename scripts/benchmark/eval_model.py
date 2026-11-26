@@ -6,6 +6,9 @@ text_hash, sen_logprob, wrong_logprob, delta; pairs already in it are not rescor
 benchmark are dropped, --rescore scores them again and can be resumed after an interruption) and accuracy.csv
 (share of delta > 0 per lang x phenomenon over all stored scores, not only the pairs of this run, plus unweighted
 macro rows: (lang, ALL) per language and (ALL, ALL) overall). Both files are overwritten.
+--chat default|nosys scores each sentence as the user's message in the model's chat template (with the template's own
+system prompt, or after an empty system message) instead of after BOS; only the sentence's tokens are scored, not the
+end-of-turn marker. The folder gets a __chat or __chat_nosys suffix.
 
 Usage (any directory):
   python3 eval_model.py --model Qwen/Qwen3-0.6B --device mps --langs French
@@ -19,7 +22,7 @@ _repo_root = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__f
 sys.path.append(os.path.join(_repo_root, "src"))
 
 from agreement_trees.eval.benchmark import cap_per_cond, load_benchmark
-from agreement_trees.eval.score import evaluate
+from agreement_trees.eval.score import CHAT_MODES, evaluate
 from multiblimp.config import OUTPUT_BENCHMARK_DIR, OUTPUT_MODEL_SCORES_DIR
 
 if __name__ == "__main__":
@@ -38,6 +41,8 @@ if __name__ == "__main__":
     parser.add_argument("--softmax_dtype", default="float32", help="dtype of the log-softmax over the vocabulary")
     parser.add_argument("--device", default="cuda", help="cuda, mps or cpu")
     parser.add_argument("--parallelize", action="store_true", help="split the model over all visible GPUs (e.g. ./eval.sh <model> 0,1 --parallelize); slower than one GPU, only for models too big for one")
+    parser.add_argument("--chat", choices=CHAT_MODES, default=None,
+                        help="score sentences as the user's message in the chat template: default = with the template's own system prompt, nosys = after an empty system message")
     parser.add_argument("--hf_token", default="hf_token.txt", help="File containing an HF token")
     args = parser.parse_args()
 
@@ -46,14 +51,16 @@ if __name__ == "__main__":
         with open(args.hf_token) as f:
             os.environ["HF_TOKEN"] = f.read().strip()
 
-    benchmark_ids = set(load_benchmark(args.bench_dir, columns=["pair_id"])["pair_id"])
+    whole = load_benchmark(args.bench_dir, columns=["pair_id", "phenomenon"])
+    benchmark_ids = set(whole["pair_id"])
+    phenomena = dict(zip(whole["pair_id"], whole["phenomenon"]))
     pairs = load_benchmark(args.bench_dir, args.langs, args.phenomena)
     if args.max_per_cond:
         pairs = cap_per_cond(pairs, args.max_per_cond, args.seed)
 
     scored, acc, out_dir = evaluate(args.model, pairs, args.results_dir, args.dtype, args.device,
                                     args.batch_size, args.max_batch_size, rescore=args.rescore, softmax_dtype=args.softmax_dtype,
-                                    benchmark_ids=benchmark_ids, parallelize=args.parallelize)
+                                    benchmark_ids=benchmark_ids, parallelize=args.parallelize, chat=args.chat, phenomena=phenomena)
     print(acc.to_string(index=False))
     macro = acc[(acc["lang"] == "ALL") & (acc["phenomenon"] == "ALL")]["accuracy"].iloc[0]
     print(f"Macro accuracy (mean over languages, as the (ALL, ALL) row): {macro:.3f}")

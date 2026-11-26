@@ -136,10 +136,13 @@ class Pipeline:
                  threshold=None, min_samples_leaf=10, n_jobs=1,
                  max_worker_mem_gb=None, mem_headroom=0.8, force=False,
                  agreement_feats=None, drop_unk=True, max_tasks_per_child=1,
-                 second_chance=None, per_treebank=True, include_excluded=False,
+                 second_chance=None, per_treebank=False, include_excluded=False,
                  fetch_all=True, incl_unk=False,
                  build_index=True, head_label=None,
-                 max_depth=12, test_size=0.1, impurity=None, only_treebanks=(), redo_pairs=False):
+                 max_depth=12, test_size=0.1, impurity=None, only_treebanks=(), redo_pairs=False,
+                 cv=None):
+        # cross-validate the pooled tree instead of a test split on small data (fit_pipeline); None disables
+        self.cv = cv
         self.only_treebanks = list(only_treebanks)
         self.redo_pairs = redo_pairs
         self.target = target
@@ -530,7 +533,7 @@ class Pipeline:
                         predictor_var=self.predictor_var,
                         min_impurity_decrease=min_impurity_decrease,
                         min_samples_leaf=self.min_samples_leaf,
-                        max_depth=self.max_depth, test_size=self.test_size,
+                        max_depth=self.max_depth, test_size=self.test_size, cv=self.cv,
                         save_to=f"{decision_trees_dir}/{lang}",
                         omit_feats=swap_feat_cols,
                         drop_unk=self.drop_unk,

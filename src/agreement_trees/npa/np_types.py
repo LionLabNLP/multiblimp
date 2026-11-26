@@ -10,7 +10,7 @@ import pyarrow.compute as pc
 import pyarrow.parquet as pq
 
 from agreement_trees.extract.process_treebank import (
-    load_treebank, get_all_feats, records_to_df, extract_node_features, _build_tree_maps,
+    load_treebank, get_all_feats, records_to_df, extract_node_features, _build_tree_maps, fill_tree,
     tree2sen, tree_no_space_after, values_overlap, filled_feats, conllu_sentence_meta, attractor_cols,
 )
 from agreement_trees.config import lexical_features
@@ -94,6 +94,16 @@ def pairwise_agreement(val1, val2) -> str:
     return "yes" if (val1 == val2 or values_overlap(val1, val2)) else "no"
 
 
+# rows with a True column of this prefix (a head with a conjunct) are left out of the fit and the scan, as VP's rm_columns
+NP_RM_COLUMNS = ("HEAD_child-deprel_conj",)
+
+
+def drop_coordinated_heads(df):
+    """df without the rows whose head has a conj (or conj:*) dependent."""
+    cols = [c for c in df.columns if c.startswith(NP_RM_COLUMNS)]
+    return df[~df[cols].eq(True).any(axis=1)] if cols else df
+
+
 def np_instance(tree, noun_token, all_feats: set, all_deprel: set, all_pos: set,
                  tree_maps, meta: dict, qualifying_deps=QUALIFYING_DEPS,
                  roles: list[tuple[str, dict]] | None = None,
@@ -163,6 +173,8 @@ def _np_records_for_tree(tree, tree_idx: int, all_feats: set, all_deprel: set, a
                           fetch_all: bool = False) -> tuple[list[dict], Counter]:
     """One tree's NP records (every head with a qualifying dependent) and np_type counts; bare heads are
     only counted. Shared by build_np_data and build_np_data_streaming, which must stay identical."""
+    if fetch_all:
+        fill_tree(tree, um_data, ud_data)
     tree_maps = _build_tree_maps(tree)
     meta = {
         "treebank": tree.metadata["treebank"].split("/")[0],

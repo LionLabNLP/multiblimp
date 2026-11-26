@@ -191,12 +191,17 @@ class UDInflector:
 
     def _form_rows(self, form: str, query: Dict[str, str], lemma: Optional[str] = None, upos: Optional[str] = None):
         """[(slice, row indices)] of the tightest rows for `form` and `lemma` that agree with `query`;
-        the lemma is ignored only if the token has none or this table holds no lemmas. `upos` limits the
+        the lemma is ignored only if the token has none or this table holds no lemmas. A form matched without
+        a lemma whose agreeing rows belong to more than one of the table's lemmas gives none. `upos` limits the
         search to that part of speech."""
         use_lemma = bool(lemma) and bool(self.own_lemmas)
         found = self._agreeing_rows(form, query, lemma if use_lemma else None, upos)
         if not found:
             return []
+        if not use_lemma and self.own_lemmas:
+            lemmas = {v for piece, rows, _ in found for v in piece.lemmas[rows] if isinstance(v, str)}
+            if len(lemmas) > 1:
+                return []
         best = min(int(d.min()) for _, _, d in found)
         return [(piece, rows[d == best]) for piece, rows, d in found if (d == best).any()]
 
@@ -327,7 +332,7 @@ class UDInflector:
         return result
 
     def get_form_features(self, form: str, features: Dict[str, str], ufeat: Optional[str] = None,
-                          only_try_ud_if_no_um: bool = False, slot_aliases: Sequence[str] = (),
+                          slot_aliases: Sequence[str] = (),
                           upos: Optional[str] = None) -> Set[str]:
         """The values of `ufeat` (default: the swap feature) among all rows of `form` (of part of speech
         `upos`, if given) that agree with `features`, plus the fallback table's."""
@@ -342,9 +347,8 @@ class UDInflector:
                 if j is not None:
                     for i in rows:
                         values.update(_shown(v) for v in piece.decode(ufeat, int(piece.masks[i, j])))
-        if self.fallback is not None and not (only_try_ud_if_no_um and values):
-            values |= self.fallback.get_form_features(form, features, ufeat, only_try_ud_if_no_um,
-                                                      slot_aliases, upos)
+        if self.fallback is not None:
+            values |= self.fallback.get_form_features(form, features, ufeat, slot_aliases, upos)
         return values
 
 

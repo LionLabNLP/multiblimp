@@ -259,6 +259,11 @@ def expand_anno(node, morph_feats, um_split):
     return morph_feats
 
 
+def stated_lemma(node) -> str | None:
+    """The token's lemma as written, None if UD gives none ("_" or a placeholder, see clean_lemma)."""
+    return node["lemma"] if clean_lemma(node["lemma"], node["form"]) else None
+
+
 def candidate_fills(node, morph_feats, um_split):
     """(features to add or False, contested): what the tightest-matching lexicon rows
     say about features the token lacks. Rows that don't state a feature say nothing
@@ -270,7 +275,7 @@ def candidate_fills(node, morph_feats, um_split):
     as Fin, without one it gets only the features all rows agree on."""
     inflect_feats = dict(expand_ud_feats(morph_feats) if um_split.expand_values else morph_feats)
     inflect_feats["upos"] = node["upos"]
-    # no lemma in UD: match on form alone
+    # no lemma in UD: nothing is filled
     inflect_feats["lemma"] = node.get("lemma", None) if node.get("lemma", None) != "_" else None
 
     unified = _unify_rows(node, inflect_feats, um_split)
@@ -302,10 +307,11 @@ def _unify_rows(node, query_feats, um_split):
 
 def filled_feats(role_nodes: dict, extra=()) -> str | None:
     """"role:Feature" for every feature of an instance's tokens that is not in the
-    original annotation (filled from the lexicon, or assumed), comma-joined, for
+    original annotation (filled from the lexicon, or assumed; "role:lemma" for an inherited lemma), comma-joined, for
     reference at later stages; a META_FEATURES column, so never a fit predictor."""
     keys = {f"{role}:{feat}" for role, node in role_nodes.items()
             for feat in set(node.get("enriched_feats", ())) | set(node.get("assumed_feats", ()))}
+    keys |= {f"{role}:lemma" for role, node in role_nodes.items() if node.get("lemma_filled")}
     return ",".join(sorted(keys | set(extra))) or None
 
 
@@ -317,9 +323,11 @@ def _readings_overlap(a, b) -> bool:
 def fill_node_feats(node, um_data, ud_data) -> None:
     """Missing annotation is filled from the UniMorph-derived table first, then from the UD-derived one
     (which only gets the features the first pass left open). Mutates node["feats"]. A node marked no_fill (a
-    flattened word the treebank annotation cannot describe, multiblimp.span_flatten) keeps what it has."""
-    if node.get("no_fill"):
+    flattened word the treebank annotation cannot describe, multiblimp.span_flatten) keeps what it has.
+    A node is filled once."""
+    if node.get("no_fill") or node.get("lexicon_filled"):
         return
+    node["lexicon_filled"] = True
     if isinstance(um_data, UDTable):
         um_slice = um_data.get(node["upos"])
         if um_slice is not None and not all(node["feats"].get(k, False) for k in um_slice.ud_features):
@@ -329,6 +337,34 @@ def fill_node_feats(node, um_data, ud_data) -> None:
         ud_split = ud_data.get(node["upos"])
         if ud_split is not None and not all(node["feats"].get(k, False) for k in ud_split.ud_features):
             node["feats"] = expand_anno(node, node["feats"], ud_split)
+
+
+def inherit_lemma(node, um_data, ud_data) -> None:
+    """A token without a lemma takes the lemma of the lexicon rows (UniMorph-derived and UD-derived tables
+    together) that match its form and agree with its features; none if they give more than one."""
+    if node.get("no_fill") or stated_lemma(node):
+        return
+    lemmas = set()
+    for data in (um_data, ud_data):
+        table = data.get(node["upos"]) if isinstance(data, UDTable) else None
+        if table is not None:
+            query = dict(expand_ud_feats(node["feats"]) if table.expand_values else node["feats"])
+            lemmas |= table.lemmas_of(node["form"].lower(), query)
+    if len(lemmas) == 1:
+        node["lemma"] = lemmas.pop()
+        node["lemma_filled"] = True
+
+
+def fill_tree(tree, um_data, ud_data) -> None:
+    """Lemma inheritance, then the lexicon fill, for every token of `tree`, before the tree maps and the
+    features read it."""
+    for node in tree:
+        if node.get("lexicon_filled"):
+            continue
+        if type(node.get("feats")) != dict:
+            node["feats"] = dict()
+        inherit_lemma(node, um_data, ud_data)
+        fill_node_feats(node, um_data, ud_data)
 
 
 def extract_node_features(
@@ -370,7 +406,7 @@ def extract_node_features(
         )
         # untouched spelling, for exact grew.fr links; omitted from the fits
         features[f"{prefix}_form_orig"] = node["form"]
-        features[f"{prefix}_lemma"] = node["lemma"]
+        features[f"{prefix}_lemma"] = stated_lemma(node)
 
     if fetch_all:
         fill_node_feats(node, um_data, ud_data)
@@ -583,7 +619,7 @@ def _build_tree_maps(tree) -> TreeMaps:
         child2head[child["id"]] = child["head"]
         head2child_deprels[child["head"]].append(child["deprel"])
         head2child_pos[child["head"]].add(child["upos"])
-        head2child_lemmas[child["head"]].append(child["lemma"])
+        head2child_lemmas[child["head"]].append(stated_lemma(child))
 
         head2child_feats[child["head"]][child["deprel"]] = {}
         for feat, value in (child["feats"] or {}).items():
@@ -736,6 +772,8 @@ def extract_instances(
     """
     instances = []
 
+    if fetch_all:
+        fill_tree(tree, um_data, ud_data)
     tree_maps = _build_tree_maps(tree)
 
     all_feats, all_deprel, all_pos = tree_metadata
@@ -1042,7 +1080,8 @@ def drop_singleton_cols(
     Always kept: deprel_order/sen/no_space_after/treebank/sent_id/tree_idx/conllu_*, attractor columns, columns ending in
     "agreement", "_idx", "_form", "_form_orig", "_pos" (constant upos is still shown in the tree page) or
     "_deprel", every non-empty feature column (a constant like Person[io]=3 is still read by
-    resolve_layered_head_key), target.head_feats columns, and extra_always_keep (subj_aux's aux count).
+    resolve_layered_head_key), target.head_feats columns, the roles' "_lemma" columns (reinflection needs
+    them) and extra_always_keep (subj_aux's aux count).
     """
     if len(df) == 0:
         return df
@@ -1061,7 +1100,7 @@ def drop_singleton_cols(
     )
     always_keep.update(extra_always_keep)
     cols_to_check = df.columns.difference(list(always_keep))
-    keep = df[cols_to_check].nunique(dropna=False) > 1
+    keep = (df[cols_to_check].nunique(dropna=False) > 1) | cols_to_check.str.endswith("_lemma")
     kept_always = [c for c in df.columns if c in always_keep]  # df order, not set order
     return df[[*kept_always, *keep.index[keep]]].copy()
 

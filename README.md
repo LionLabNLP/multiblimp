@@ -21,7 +21,7 @@ predict whether a subject, object, indirect object or noun-phrase dependent agre
 3. **Fit** (`fit_all.py`, or one target with `fit_candidate.py`, e.g. `sv:Number`, `HEAD-DET_Number`): decision tree, minimal pairs
    (`output/minimal_pairs/`, `output/decision_trees/`) and the tree pages (`html/decision_trees/`). Pair creation writes each pair's sentences
    in their written form (`de le` -> `du`, in `sen_str` / `wrong_sen_str`) and leaves pairs with no valid written form in the `invalid_surface`
-   bucket. A language whose current pairs, page and per-treebank trees exist is skipped; `--redo_pairs` rebuilds the pairs and the pooled
+   bucket. A language whose current pairs and page exist (and per-treebank trees, with `--per_treebank`) is skipped; `--redo_pairs` rebuilds the pairs and the pooled
    page from the existing fits, and pairs written by an older version (`meta.json`'s `pairs_version`) are rebuilt without it.
 4. **Overview** (`scripts/overview/run_all.sh`): per-condition indexes (`generate_html_indexes.py`), `build_stats.py` and the dataset overview page `html/data.html`.
 5. **Benchmark** (`scripts/benchmark/`): `build_benchmark.py` samples up to 2000 pairs per language across all its conditions, balanced on the markers

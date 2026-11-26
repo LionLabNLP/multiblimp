@@ -362,9 +362,10 @@ def calculate_agreement_metrics(
 
     Returns:
         DataFrame with columns: language, base_acc, tree_acc, gain_acc, accuracy,
-                                test_acc, test_n, n_raw, n_keep, n_pairs, retried
+                                test_acc, test_n, test_kind, n_raw, n_keep, n_pairs, retried
         (base_acc/tree_acc are smoothed once -- see _dtype_coerced_metrics;
-        accuracy is the raw training accuracy, test_acc the raw held-out one.)
+        accuracy is the raw training accuracy, test_acc the raw held-out one, or with test_kind "cv" the
+        cross-validated one over test_n rows.)
     """
     metrics = []
 
@@ -372,10 +373,13 @@ def calculate_agreement_metrics(
         base_acc, tree_acc, gain_acc, accuracy = _dtype_coerced_metrics(
             dt, df, target_col, smoothing, eval_cache=eval_cache, cache_key=lang_name,
         )
-        # Held-out accuracy from the split the tree was fit with (fit_dt
-        # attaches test_eval_); NaN for a model without one.
-        test_eval = getattr(dt, "test_eval_", None)
-        if test_eval is not None and len(test_eval):
+        # Held-out accuracy from the split the tree was fit with (fit_dt attaches test_eval_), or the
+        # cross-validated one of a small tree (cv_eval_); NaN for a model with neither.
+        test_eval, cv_eval = getattr(dt, "test_eval_", None), getattr(dt, "cv_eval_", None)
+        test_kind = ""
+        if cv_eval is not None:
+            test_acc, test_n, test_kind = cv_eval["acc"], cv_eval["rows"], "cv"
+        elif test_eval is not None and len(test_eval):
             test_acc, test_n = float((test_eval["y"] == test_eval["pred"]).mean()), int(len(test_eval))
         else:
             test_acc, test_n = float("nan"), 0
@@ -393,6 +397,7 @@ def calculate_agreement_metrics(
                 "accuracy": accuracy,
                 "test_acc": test_acc,
                 "test_n": test_n,
+                "test_kind": test_kind,
                 "n_raw": n_raw,
                 "n_keep": n_keep,
                 "n_pairs": n_pairs,
@@ -401,7 +406,7 @@ def calculate_agreement_metrics(
         )
 
     return _metrics_df(metrics, [
-        "language", "base_acc", "tree_acc", "gain_acc", "accuracy", "test_acc", "test_n",
+        "language", "base_acc", "tree_acc", "gain_acc", "accuracy", "test_acc", "test_n", "test_kind",
         "n_raw", "n_keep", "n_pairs", "retried",
     ])
 
@@ -577,7 +582,7 @@ def generate_html_deprel_index(
         acc = smoothed_accuracy(n_raw, n_raw, smoothing)
         extra.append({
             "language": lang, "base_acc": acc, "tree_acc": acc, "gain_acc": 0.0,
-            "accuracy": 1.0, "test_acc": float("nan"), "test_n": 0, "n_raw": n_raw,
+            "accuracy": 1.0, "test_acc": float("nan"), "test_n": 0, "test_kind": "", "n_raw": n_raw,
             "n_keep": n_raw, "n_pairs": n_pairs, "retried": False,
         })
     if extra:
@@ -659,6 +664,7 @@ def generate_html_deprel_index(
                 "gain": row["gain_acc"],
                 "test": row["test_acc"],
                 "testN": int(row["test_n"]),
+                "testKind": row["test_kind"],
                 # raw training accuracy: not shown in this page's table any more,
                 # but scripts/overview/build_stats.py reads it for the dataset overview
                 "acc": row["accuracy"],

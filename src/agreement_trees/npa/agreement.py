@@ -16,7 +16,7 @@ from agreement_trees.eval.surface import with_surface_strings
 from agreement_trees.pairs.sentence_text import add_sentence_strings
 from agreement_trees.fit.decision_tree import MISSING, MIN_DF_LEN, fit_pipeline, set_dt_features_in_df, fit_excluded_for_display, pairs_input
 from agreement_trees.extract.process_treebank import (
-    META_FEATURES, is_attractor_col, is_attractor_slots_col, cast_attractor_cols,
+    META_FEATURES, is_attractor_col, is_attractor_slots_col, cast_attractor_cols, is_feature_col,
 )
 from agreement_trees.report.viz_tree import tree2html
 from agreement_trees.extract.per_treebank import (
@@ -36,14 +36,14 @@ from agreement_trees.npa.np_cache import cache_np_language, np_cache_status
 from agreement_trees.vp.pipeline import get_impurity
 from agreement_trees.pairs.create_pairs import (
     PAIRS_VERSION, ambiguous_readings, bucket_examples_html, bucket_frame, coverage_stats, leaf_keep, pairs_current,
-    process_item, read_cached_pairs, tag_second_chance,
+    context_values, process_item, read_cached_pairs, tag_second_chance,
 )
 from agreement_trees.fit.entropy import DEFAULT_LEAF_MIN_ACCURACY
 from agreement_trees.pairs.second_chance import SecondChanceConfig, second_chance_decision
 from agreement_trees.pairs.diagnostics import (
     generate_diagnostics_table, write_diagnostics_csv, diagnostics_row_to_json,
 )
-from agreement_trees.npa.np_types import ROLE_PRIORITY
+from agreement_trees.npa.np_types import ROLE_PRIORITY, drop_coordinated_heads
 from multiblimp.config import (
     HTML_DECISION_TREES_DIR, OUTPUT_DECISION_TREES_DIR, OUTPUT_MINIMAL_PAIRS_DIR,
     OUTPUT_DIAGNOSTICS_DIR, RESOURCE_DIR, NP_INSTANCES_DIR,
@@ -81,6 +81,7 @@ def npa_fit_omit_feats(columns, target_col: str, omit_extra: set | None = None) 
     omit_feats = set(META_FEATURES) | {"np_type"}
     omit_feats.update(c for c in columns if "idx" in c)
     omit_feats.update(c for c in columns if c.endswith("_dir"))
+    omit_feats.update(c for c in columns if c.endswith("_form_orig"))
     omit_feats.update(c for c in columns if is_attractor_col(c) or is_attractor_slots_col(c))
     # every other pairwise agreement column (derived from the same kind of values as the label);
     # hyphenated child/sibling columns are ordinary predictors
@@ -100,16 +101,17 @@ def npa_fit_omit_feats(columns, target_col: str, omit_extra: set | None = None) 
 def fit_npa_tree(df: pd.DataFrame, target_col: str, drop_unk: bool = True,
                   max_depth: int = 12, min_samples_leaf: int = 25,
                   min_impurity_decrease: float = 0.005, test_size: float = 0.1,
-                  omit_extra: set | None = None):
+                  omit_extra: set | None = None, cv: dict | None = None):
     """Fit a decision tree predicting one pairwise agreement column (e.g. "HEAD-DET_Number", values
     yes/no/unk) from every other column of `df`; fit_dt's counterpart for role-based naming and
     yes/no/unk labels (reuses fit_pipeline/set_dt_features_in_df).
 
-    Omitted from the predictors (npa_fit_omit_feats): META_FEATURES, *_idx and *_dir columns, attractor columns, np_type, every
+    Omitted from the predictors (npa_fit_omit_feats): META_FEATURES, *_idx, *_dir and *_form_orig columns, attractor columns, np_type, every
     other pairwise agreement column, xpos, and every raw column ending in "_{feat}" of the target's own feature
     (HEAD_Case, DET_Case, ... ): the label is computed from exactly those, so the tree would just split on
     them. The omitted columns are re-attached to the returned dt_df (set_dt_features_in_df), so pairs, the
-    page's sample tables and the unk split still have them.
+    page's sample tables and the unk split still have them. cv: cross-validate small frames instead of a test
+    split (fit_pipeline).
 
     Returns (model, dt_df, y_train, sub_df): dt_df is X_train with leaf_id/leaf_top1_acc/leaf_decision etc.,
     sub_df the full filtered, unsplit dataset (tree2html's full_df). (None, None, None, sub_df) if there is
@@ -126,12 +128,18 @@ def fit_npa_tree(df: pd.DataFrame, target_col: str, drop_unk: bool = True,
     predictor_cols = [c for c in sub_df.columns if c not in omit_feats and c != target_col]
     X = sub_df[predictor_cols].copy()
     X = X.loc[:, X.nunique() > 1].copy()
+    # constant columns are re-attached like the omitted ones: pairs and the page tables read them
+    omit_feats.update(
+        c for c in predictor_cols
+        if c not in X.columns and (is_feature_col(c) or c.endswith(("_form", "_pos", "_deprel", "_lemma")))
+        and sub_df[c].notna().any()
+    )
     y = sub_df[target_col].copy()
 
     model, X_train, X_test, y_train, y_test = fit_pipeline(
         X, y, model_type="decision_tree", max_depth=max_depth,
         min_samples_leaf=min_samples_leaf,
-        min_impurity_decrease=min_impurity_decrease, test_size=test_size,
+        min_impurity_decrease=min_impurity_decrease, test_size=test_size, cv=cv,
     )
 
     if X_test is not None and len(X_test):
@@ -146,6 +154,8 @@ def fit_npa_tree(df: pd.DataFrame, target_col: str, drop_unk: bool = True,
     print("Train acc", model.score(X_train, y_train))
     if X_test is not None:
         print("Test acc ", model.score(X_test, y_test))
+    if hasattr(model, "cv_eval_"):
+        print("CV acc   ", model.cv_eval_["acc"])
 
     return model, dt_df, y_train, sub_df
 
@@ -194,8 +204,8 @@ def create_npa_pairs(swap_df: pd.DataFrame, target_col: str, inflector,
     features shows the concord is real.
 
     context_inflector (covering the fixed role's POS) guards against a false "correct_swaps": if the fixed
-    role's own form could also be read with the swapped value (German "die" is singular-feminine and plural),
-    the row goes to "ambiguous_subjects" (the bucket name is shared with sva_trees; the fixed role is not
+    role's own form could also be read with the swapped value (German "die" is singular-feminine and plural;
+    context_values, as in VP), the row goes to "ambiguous_subjects" (the bucket name is shared with sva_trees; the fixed role is not
     literally a subject). None skips the check.
 
     Every swap form goes through agreement_trees.pairs.create_pairs.process_item, as in VP: same buckets and checks
@@ -218,7 +228,6 @@ def create_npa_pairs(swap_df: pd.DataFrame, target_col: str, inflector,
             if (m := re.match(rf"^{re.escape(role)}_([A-Z][a-zA-Z]*(?:\[[^\]]+\])?)$", col))
         ]
     feat_cols = feature_columns(swap_role)
-    fixed_feat_cols = feature_columns(fixed_role)
 
     diagnostics = {
         "correct_swaps": [], "same_forms": [], "same_features": [],
@@ -230,8 +239,9 @@ def create_npa_pairs(swap_df: pd.DataFrame, target_col: str, inflector,
     # the loop reads only the swap/fixed roles' feature and form columns (the frame is thousands of columns
     # wide); bucket frames are built columnar from swap_df afterwards (bucket_frame). itertuples(name=None)
     # keeps real column names (a namedtuple renames non-identifiers like "HEAD_Number[psor]").
-    needed = [col for col, _ in feat_cols] + [col for col, _ in fixed_feat_cols]
-    needed += [c for c in (f"{swap_role}_form", f"{fixed_role}_form", f"{swap_role}_form_orig", f"{swap_role}_lemma") if c in swap_df.columns]
+    needed = [col for col, _ in feat_cols]
+    needed += [c for c in (f"{swap_role}_form", f"{fixed_role}_form", f"{swap_role}_form_orig", f"{swap_role}_lemma",
+                           f"{fixed_role}_Case", f"{fixed_role}_pos") if c in swap_df.columns]
     columns = list(dict.fromkeys(needed))
     loop_col_set = set(columns)
 
@@ -261,12 +271,8 @@ def create_npa_pairs(swap_df: pd.DataFrame, target_col: str, inflector,
             diagnostics["no_inflections"].append((pos, {}))
             continue
 
-        context_features = set()
-        if context_inflector is not None and fixed_form is not None and not pd.isna(fixed_form):
-            context_features = context_inflector.get_form_features(
-                fixed_form, {feat: row_dict.get(col) for col, feat in fixed_feat_cols if row_dict.get(col) != MISSING}, ufeat,
-                only_try_ud_if_no_um=True,
-            )
+        context_features = context_values(
+            context_inflector, fixed_form, row_dict.get(f"{fixed_role}_Case"), row_dict.get(f"{fixed_role}_pos"), ufeat)
         results = []
         for swap_form in swap_forms:
             items_seen += 1
@@ -573,6 +579,7 @@ def _fit_language(lang: str, ctx: dict) -> None:
     max_depth = ctx["max_depth"]
     min_samples_leaf = ctx["min_samples_leaf"]
     test_size = ctx["test_size"]
+    cv = ctx["cv"]
     leaf_threshold = ctx["leaf_threshold"]
     palette_map = ctx["palette_map"]
     unimorph_args = ctx["unimorph_args"]
@@ -597,6 +604,9 @@ def _fit_language(lang: str, ctx: dict) -> None:
     raw_df, excluded_raw_df = split_excluded(read_instances(instances_path))
     if ctx["only_treebanks"]:
         raw_df, excluded_raw_df = restrict_treebanks(raw_df, ctx["only_treebanks"]), None
+    raw_df = drop_coordinated_heads(raw_df)
+    if excluded_raw_df is not None:
+        excluded_raw_df = drop_coordinated_heads(excluded_raw_df)
     if target_col not in raw_df.columns:
         print(f"{lang}: skip, missing column {target_col}")
         return
@@ -628,7 +638,7 @@ def _fit_language(lang: str, ctx: dict) -> None:
                 full_df, target_col, drop_unk=drop_unk, max_depth=max_depth,
                 min_samples_leaf=min_samples_leaf,
                 min_impurity_decrease=impurity_fn(len(full_df)),
-                test_size=test_size,
+                test_size=test_size, cv=cv,
             )
             learn_dt = model is not None
         if learn_dt:
@@ -776,7 +786,7 @@ def run_agreement_pipeline(target_col: str, langs: list[str], instances_dir: str
                             palette_map: dict | None = None,
                             unimorph_args: dict | None = None,
                             verbose: bool = True,
-                            per_treebank: bool = True,
+                            per_treebank: bool = False,
                             include_excluded: bool = False,
                             incl_unk: bool = False,
                             second_chance=None,
@@ -786,7 +796,8 @@ def run_agreement_pipeline(target_col: str, langs: list[str], instances_dir: str
                             mem_headroom: float = 0.8,
                             max_tasks_per_child: int = 1,
                             force: bool = False,
-                            only_treebanks: list[str] | None = None) -> None:
+                            only_treebanks: list[str] | None = None,
+                            cv: dict | None = None) -> None:
     """Fit one NP pairwise agreement column (e.g. "HEAD-DET_Number") for every language (tree, page and
     minimal pairs, in worker processes like agreement_trees.vp.pipeline.Pipeline), then the diagnostics
     table and deprel index (build_index).
@@ -823,7 +834,7 @@ def run_agreement_pipeline(target_col: str, langs: list[str], instances_dir: str
         target_col=target_col, instances_dir=instances_dir, save_dir=save_dir, html_dir=html_dir,
         resource_dir=resource_dir, pairs_dir=pairs_dir, never_skip=never_skip, redo_pairs=redo_pairs, recache_data=recache_data,
         extract=extract, drop_unk=drop_unk, max_depth=max_depth, min_samples_leaf=min_samples_leaf,
-        test_size=test_size, leaf_threshold=leaf_threshold,
+        test_size=test_size, cv=cv, leaf_threshold=leaf_threshold,
         impurity_fn=functools.partial(get_impurity, **(impurity or {})),
         palette_map=palette_map, unimorph_args=unimorph_args, verbose=verbose,
         per_treebank=per_treebank, include_excluded=include_excluded,

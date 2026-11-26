@@ -9,6 +9,7 @@ sv:Case or a lexical feature can pass while spurious): list vetted targets in
 "fit.targets" to keep a full sweep to those.
 
 --include_excluded (also fit the excluded treebanks' pages) is off unless given; it then goes to every fit.
+Per-treebank trees are off unless --per_treebank is passed (passed through; --include_excluded implies it).
 Anything else on the command line is passed through to every fit_candidate.py call, e.g.
   python3 fit_all.py --langs English German -j 2
   python3 fit_all.py --targets sv:Number HEAD-DET_Number

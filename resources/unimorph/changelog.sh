@@ -12,14 +12,14 @@ fi
 echo -e "essere\tè\tV|IND;PRS;3;SG\tessere|X" >> ita/ita.segmentations
 
 # French
-grep -vE "^avoyr\t" fra/fra > fra/fra2; mv fra/fra2 fra/fra
-grep -vE "^aveir\t" fra/fra > fra/fra2; mv fra/fra2 fra/fra
-grep -vE "^savir\t" fra/fra > fra/fra2; mv fra/fra2 fra/fra
-grep -vE "^saveir\t" fra/fra > fra/fra2; mv fra/fra2 fra/fra
-grep -vE "^reçoivre\t" fra/fra > fra/fra2; mv fra/fra2 fra/fra
-grep -vE "^estre\t" fra/fra > fra/fra2; mv fra/fra2 fra/fra
-grep -vE "^estre\t" fra/fra.segmentations > fra/fra2; mv fra/fra2 fra/fra.segmentations
-grep -vE "^mectre\t" fra/fra > fra/fra2; mv fra/fra2 fra/fra
+grep -vE $'^avoyr\t' fra/fra > fra/fra2; mv fra/fra2 fra/fra
+grep -vE $'^aveir\t' fra/fra > fra/fra2; mv fra/fra2 fra/fra
+grep -vE $'^savir\t' fra/fra > fra/fra2; mv fra/fra2 fra/fra
+grep -vE $'^saveir\t' fra/fra > fra/fra2; mv fra/fra2 fra/fra
+grep -vE $'^reçoivre\t' fra/fra > fra/fra2; mv fra/fra2 fra/fra
+grep -vE $'^estre\t' fra/fra > fra/fra2; mv fra/fra2 fra/fra
+grep -vE $'^estre\t' fra/fra.segmentations > fra/fra2; mv fra/fra2 fra/fra.segmentations
+grep -vE $'^mectre\t' fra/fra > fra/fra2; mv fra/fra2 fra/fra
 
 echo -e "être\test\tV|IND;PRS;3;SG\têtre|X" >> fra/fra.segmentations
 echo -e "être\tsommes\tV|IND;PRS;1;PL\têtre|X" >> fra/fra.segmentations
@@ -63,7 +63,7 @@ sed -E "s/\t(.)\.(.+)\.(.+)$/\t\1;\2;\3/" fao/fao > fao/fao2; mv fao/fao2 fao/fa
 sed -E "s/\t(.)\.(.+)$/\t\1;\2/" fao/fao > fao/fao2; mv fao/fao2 fao/fao
 
 # Korean
-grep -vE "^[^\t]+\t[^\t]+\t$" kor/kor > kor/kor2; mv kor/kor2 kor/kor
+grep -vE $'^[^\t]+\t[^\t]+\t$' kor/kor > kor/kor2; mv kor/kor2 kor/kor
 grep -vE "Formal" kor/kor > kor/kor2; mv kor/kor2 kor/kor
 grep -vE "Informal" kor/kor > kor/kor2; mv kor/kor2 kor/kor
 sed "s/CV;/CVB;/" kor/kor > kor/kor2; mv kor/kor2 kor/kor
@@ -115,6 +115,9 @@ sed -E "/\tV;/s/;SG//" swe/swe > swe/swe2; mv swe/swe2 swe/swe
 sed -E "/\tV;/s/;PL//" swe/swe > swe/swe2; mv swe/swe2 swe/swe
 awk -F'\t' -v OFS='\t' '{gsub(/[;|]SG/,"",$3); gsub(/[;|]PL/,"",$3); print}' swe/swe.segmentations > swe/swe.segmentations2
 mv swe/swe.segmentations2 swe/swe.segmentations
+# MASC+FEM is Swedish common gender (UD Gender=Com), mapped as COMN
+sed -E "s/MASC\+FEM/COMN/" swe/swe > swe/swe2; mv swe/swe2 swe/swe
+sed -E "s/MASC\+FEM/COMN/" swe/swe.segmentations > swe/swe.segmentations2; mv swe/swe.segmentations2 swe/swe.segmentations
 
 # Southern Kurdish: every line starts with a tab and ends in CRLF
 perl -pe 's/^\t//; s/\r$//' sdh/sdh > sdh/sdh2; mv sdh/sdh2 sdh/sdh

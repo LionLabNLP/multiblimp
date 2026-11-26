@@ -46,7 +46,7 @@ def restrict_treebanks(df: pd.DataFrame, names):
 
 TREEBANK_COL = "treebank"
 UNK_SUFFIX = "__unk"
-CACHE_VERSION = 7   # bump when the cached fits' layout or meaning changes
+CACHE_VERSION = 8   # bump when the cached fits' layout or meaning changes
 
 
 def _short(tb, lang):

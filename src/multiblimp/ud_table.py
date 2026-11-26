@@ -212,15 +212,25 @@ class UDSlice:
         """decode() without the UniMorph codes that have no UD value ("UM:..." values)."""
         return [v for v in self.decode(feat, mask) if not v.startswith(UNMAPPED_PREFIX)]
 
+    def lemmas_of(self, form: str, query: Dict[str, str]) -> set:
+        """Lemmas of the rows for `form` that agree with `query` ({feature: UD value})."""
+        rows = self.form_rows(form)
+        if not len(rows):
+            return set()
+        rows = self.agreeing(rows, *self.constraints(query)[:2])
+        return {v for v in self.lemmas[rows] if isinstance(v, str) and v}
+
     def unify(self, form: str, lemma: Optional[str], query: Dict[str, str], tight: bool = True
               ) -> Optional[Dict[str, List[str]]]:
-        """{feature: sorted values} stated by the rows for `form` (and `lemma`, if given) that agree
-        with `query` ({feature: UD value}); only the rows with the fewest differences from the query
+        """{feature: sorted values} stated by the rows for `form` and `lemma` that agree with
+        `query` ({feature: UD value}); only the rows with the fewest differences from the query
         are used (`tight`), and rows that do not state a feature say nothing about it. A query
-        feature the table never has a value for is ignored. None if no row matches."""
+        feature the table never has a value for is ignored. None if no row matches or without a
+        lemma."""
+        if not lemma:
+            return None
         rows = self.form_rows(form)
-        if lemma is not None:
-            rows = rows[self.lemmas[rows] == lemma]
+        rows = rows[self.lemmas[rows] == lemma]
         if not len(rows):
             return None
         wanted, asked, ignored = self.constraints(query)
@@ -257,9 +267,9 @@ PLACEHOLDER_LEMMAS = {"unknown", "-", "null"}
 
 
 def clean_lemma(lemma, form: Optional[str] = None) -> Optional[str]:
-    """The lemma in lower case, or None if it is missing or a placeholder ("_", "unknown", "-",
-    "null") that is not simply the form itself."""
-    if not isinstance(lemma, str) or lemma == "_":
+    """The lemma in lower case, or None if it is missing ("_", or "_missing" in a tree's fit frame) or
+    a placeholder ("unknown", "-", "null") that is not simply the form itself."""
+    if not isinstance(lemma, str) or lemma in ("_", "_missing"):
         return None
     low = lemma.lower()
     if low in PLACEHOLDER_LEMMAS and (form is None or form.lower() != low):

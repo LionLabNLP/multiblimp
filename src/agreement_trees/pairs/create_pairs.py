@@ -21,7 +21,7 @@ from agreement_trees.pairs.sentence_text import add_sentence_strings
 from multiblimp.script_log import append_log
 
 
-PAIRS_VERSION = 5  # bump when what create_pairs writes changes (buckets, strings, meta); older directories are rebuilt
+PAIRS_VERSION = 6 # bump when what create_pairs writes changes (buckets, strings, meta); older directories are rebuilt
 
 
 def pairs_current(lang_pairs_dir: str) -> bool:
@@ -554,6 +554,19 @@ def ambiguous_readings(correct: set, readings) -> bool:
     return sum(1 for g in groups if g & correct) > 1
 
 
+def context_values(context_inflector, form, case, pos, ufeat: str) -> set:
+    """The values of `ufeat` the fixed word's written form can carry in either lexicon table, with only its Case
+    held (nothing when Case is the swapped feature), for ambiguous_subjects. Empty without an inflector or a form."""
+    if context_inflector is None or not isinstance(form, str):
+        return set()
+    feats = {"Case": case} if isinstance(case, str) and case != MISSING else {}
+    base = ufeat.partition("[")[0]
+    # the word's own part of speech first: lowercased forms merge pronouns with
+    # homographs (es / Es), and the treebank's tag may be one the lexicon lacks
+    values = context_inflector.get_form_features(form, feats, base, upos=pos) if isinstance(pos, str) else set()
+    return values or context_inflector.get_form_features(form, feats, base)
+
+
 def process_item(
         item,
         form,
@@ -800,20 +813,9 @@ def create_pairs(df, swap_feat, inflector, target: PredictionTarget = nsubj_targ
                 if swap_forms!=None:
                     if len(swap_forms) > 0:
                         results = []
-                        context_features = set()
-                        child_form = base_item["child"]
-                        if context_inflector is not None and isinstance(child_form, str):
-                            child_case = base_item.get(f"{child_deprel}_Case")
-                            child_pos = base_item.get(f"{child_deprel}_pos")
-                            child_feats = {"Case": child_case} if isinstance(child_case, str) and child_case != MISSING else {}
-                            context_kwargs = dict(ufeat=row_ufeat.partition("[")[0], only_try_ud_if_no_um=True)
-                            # the child's own part of speech first: lowercased forms merge pronouns with
-                            # homographs (es / Es), and the treebank's tag may be one the lexicon lacks
-                            context_features = (
-                                context_inflector.get_form_features(child_form, child_feats, upos=child_pos, **context_kwargs)
-                                if isinstance(child_pos, str) else set())
-                            if not context_features:
-                                context_features = context_inflector.get_form_features(child_form, child_feats, **context_kwargs)
+                        context_features = context_values(
+                            context_inflector, base_item["child"], base_item.get(f"{child_deprel}_Case"),
+                            base_item.get(f"{child_deprel}_pos"), row_ufeat)
                         for swap_form in swap_forms:
                             items_seen += 1
                             item_type, item = process_item(

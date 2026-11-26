@@ -2031,7 +2031,7 @@ __V2_TREE_DATA_JS__
 
   // Floating info panel: meta rows from T.META, class distribution rows from T.CLASSES.
   const META_ROWS = [
-    ['Language', 'languageName'], ['Treebank', 'treebank'], ['Excluded from pairs', 'excludedReason'], ['Keep threshold', 'keepThreshold'], ['train accuracy', 'accuracy'], ['test accuracy', 'testAccuracyRow'],
+    ['Language', 'languageName'], ['Treebank', 'treebank'], ['Excluded from pairs', 'excludedReason'], ['Keep threshold', 'keepThreshold'], ['train accuracy', 'accuracy'], ['test accuracy', 'testAccuracyRow'], ['cross-validation accuracy', 'cvAccuracyRow'],
     // LEGACY, commented out (entropy pages): ['base entropy', 'baseEntropy'], ['reduced entropy', 'reducedEntropy'],
     ['root accuracy', 'rootAccuracy'], ['train accuracy (smoothed)', 'trainAccuracy'],
     ['Nodes', 'nodes'], ['Depth', 'depth'],
@@ -2041,15 +2041,18 @@ __V2_TREE_DATA_JS__
     // Pages built before languageName existed only carry the combined name.
     if (T.META.languageName === undefined) T.META.languageName = T.META.language;
     if (T.META.testAccuracy) T.META.testAccuracyRow = `${T.META.testAccuracy} (n=${T.META.testN})`;
-    else META_ROWS[META_ROWS.findIndex(r => r[1] === 'accuracy')][0] = 'accuracy';
+    if (T.META.cvAccuracy) T.META.cvAccuracyRow = `${T.META.cvAccuracy} (${T.META.cvDesign})`;
+    const heldOut = T.META.testAccuracy ? `test ${T.META.testAccuracy}`
+      : T.META.cvAccuracy ? `CV ${T.META.cvAccuracy}` : null;
+    if (!heldOut) META_ROWS[META_ROWS.findIndex(r => r[1] === 'accuracy')][0] = 'accuracy';
     infoPanelTitle.textContent = T.META.language;
-    // Train = accuracy on the rows the tree was fit on; test = on its held-out
-    // split. Pages built before the test figure existed just show "accuracy".
+    // Train = accuracy on the rows the tree was fit on; test = on its held-out split; CV = cross-validation
+    // of a small tree fit on every row. Pages with neither just show "accuracy".
     if (T.META.rootNotice) infoPanelAccuracy.closest('.accuracy-badge').style.display = 'none';
-    infoPanelAccuracy.textContent = T.META.testAccuracy
-      ? `train ${T.META.accuracy} · test ${T.META.testAccuracy}`
+    infoPanelAccuracy.textContent = heldOut
+      ? `train ${T.META.accuracy} · ${heldOut}`
       : `${T.META.accuracy} accuracy`;
-    const NO_TREE_HIDDEN = ['accuracy', 'testAccuracyRow', 'rootAccuracy', 'trainAccuracy', 'nodes', 'depth'];
+    const NO_TREE_HIDDEN = ['accuracy', 'testAccuracyRow', 'cvAccuracyRow', 'rootAccuracy', 'trainAccuracy', 'nodes', 'depth'];
     infoPanelMeta.innerHTML = META_ROWS.filter(([, key]) => T.META[key] !== undefined && !(T.META.measure === 'accuracy' && key === 'accuracy') && !(T.META.rootNotice && NO_TREE_HIDDEN.includes(key))).map(([label, key]) => `
       <div class="meta-row"><span class="meta-key">${label}</span><span class="meta-val">${esc(T.META[key])}</span></div>`).join('');
 

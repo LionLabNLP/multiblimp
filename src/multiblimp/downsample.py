@@ -17,7 +17,7 @@ LENGTH_BINS = (40, 80, 140, 240)   # upper bounds, in characters of the written 
 
 ATTRACTOR_COUNTS = ("attractors_congruent", "attractors_weakly_congruent", "attractors_incongruent")   # slot counts per bucket
 ATTRACTOR_CLASSES = ("none", "congruent", "weakly_congruent", "incongruent")   # columns attractor_<class>, each binary
-CATEGORICAL = ("feature_vals", "word_order", "swap_kind", "pos_a", "pos_b", "distance", "length", "leaf_id", "treebank")
+CATEGORICAL = ("feature_vals", "word_order", "swap_kind", "pos_head", "pos_dependent", "distance", "length", "leaf_id", "treebank")
 SINGLE_VALUED = tuple(name for name in CATEGORICAL if name not in ("feature_vals", "swap_kind"))   # weighted; the others are handled separately
 PASS_THROUGH = ("pair_key", "surface_status")
 UNCERTAIN_SURFACE = ("uncontracted_unattested",)   # written form a guess never seen in the treebanks (the wordform_unattested tag)
@@ -29,7 +29,7 @@ def wordform_unattested(df: pd.DataFrame) -> pd.Series:
     if "surface_status" not in df:
         return pd.Series(False, index=df.index)
     return df["surface_status"].isin(UNCERTAIN_SURFACE)
-NO_LEMMA = {"", "_"}
+NO_LEMMA = {"", "_", "_missing"}
 
 
 @dataclass
@@ -69,7 +69,14 @@ def balance_columns(roles: tuple) -> list:
               *ATTRACTOR_COUNTS, "spacing_artifact", "sen", *PASS_THROUGH]
     for role in roles:
         wanted += [f"{role}_idx", f"{role}_lemma", f"{role}_pos"]
-    return wanted
+    if _noun_phrase(roles):
+        wanted += ["HEAD_idx", "HEAD_pos"]
+    return list(dict.fromkeys(wanted))
+
+
+def _noun_phrase(roles: tuple) -> bool:
+    """Whether a pair's roles are a noun-phrase role pair rather than ("head", relation) of a verb family."""
+    return roles[0] != "head"
 
 
 def balance_features(df: pd.DataFrame, roles: tuple, name: str) -> pd.DataFrame:
@@ -83,14 +90,25 @@ def balance_features(df: pd.DataFrame, roles: tuple, name: str) -> pd.DataFrame:
     out = pd.DataFrame(index=df.index)
     out["feature_vals"] = column("feature_vals", "?").astype(str)
     idx_a, idx_b = (pd.to_numeric(column(f"{r}_idx"), errors="coerce") for r in roles)
-    out["word_order"] = np.where(idx_a < idx_b, "a_first", "b_first")
     out["swap_kind"] = column("swap_kind", "?").astype(str)
+    if _noun_phrase(roles):   # the reinflected token against the noun head, which is never the one reinflected
+        swapped = pd.Series(np.nan, index=df.index)
+        for role, idx in zip(roles, (idx_a, idx_b)):
+            swapped = swapped.mask(out["swap_kind"] == role, idx)
+        head = pd.to_numeric(column("HEAD_idx"), errors="coerce")
+        out["word_order"] = np.where(swapped.isna() | head.isna(), "?",
+                                     np.where(swapped < head, "before_head", "after_head"))
+    else:
+        out["word_order"] = np.where(idx_a < idx_b, "a_first", "b_first")
     gap = (idx_a - idx_b).abs()
     out["distance"] = np.digitize(gap.fillna(DISTANCE_BINS[-1] + 1), DISTANCE_BINS, right=True)
     chars = df["sen_str"].astype(str).str.len() if "sen_str" in df else pd.Series(0, index=df.index)
     out["length"] = np.digitize(chars, LENGTH_BINS, right=True)
     out["pos_a"] = column(f"{role_a}_pos", role_a).astype(str)
     out["pos_b"] = column(f"{role_b}_pos", role_b).astype(str)
+    # the tags the sampling balances: head and dependent of a verb family, only the noun head of a noun phrase
+    out["pos_head"] = column("HEAD_pos", "?").astype(str) if _noun_phrase(roles) else out["pos_a"]
+    out["pos_dependent"] = "–" if _noun_phrase(roles) else out["pos_b"]
     out["leaf_id"] = column("leaf_id", -1).fillna(-1).astype(int).astype(str)
     out["treebank"] = column("treebank", "?").astype(str)
     out["n_tokens"] = df["sen"].map(len).to_numpy() if "sen" in df else 0

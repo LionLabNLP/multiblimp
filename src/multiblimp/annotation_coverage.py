@@ -65,6 +65,7 @@ def finish_ud_stats(stats: dict) -> dict:
     return {
         "tokens": stats["tokens"], "tokens_with_feats": stats["tokens_with_feats"],
         "rows_raw": stats.get("rows_raw", 0), "rows": stats.get("rows", 0),
+        "rows_noise": stats.get("rows_noise", 0),
         "skipped": dict(stats["skipped"]),
         "unmapped": dict(stats["unmapped"].most_common(100)),
         "upos": {u: {"tokens": e["tokens"], "feats": dict(e["feats"])} for u, e in sorted(stats["upos"].items())},

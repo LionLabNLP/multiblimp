@@ -75,6 +75,11 @@
     "max_depth": 12,
     "min_samples_leaf": 10,
     "test_size": 0.1,
+    "cv": {
+      "below_rows": 750,
+      "folds": 5,
+      "repeats": 5
+    },
     "leaf_threshold": 0.95,
     "impurity": {
       "min_n": 300,

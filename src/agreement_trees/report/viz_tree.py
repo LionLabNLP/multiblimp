@@ -289,7 +289,7 @@ def _build_feat_columns(full_df, swap_feature=None, highlight_prefixes=(), targe
         mf = {f"{p}_features": [] for p in prefixes}
         row_vals = {}
         for label, val in zip(feat_cols, row_tuple):
-            if pd.isna(val) or val == "_":
+            if pd.isna(val) or val == "_" or (val == "_missing" and label.endswith("_lemma")):
                 continue
             prefix, feature = label.split("_", 1)
             val_str = str(val)[:-2] if str(val).endswith(".0") else str(val)
@@ -928,6 +928,11 @@ def tree2html(
         test_acc = float((test_eval["y"] == test_eval["pred"]).mean())
         meta["testAccuracy"] = f"{test_acc * 100:.1f}%"
         meta["testN"] = int(len(test_eval))
+    # small trees are fit on every row and carry a cross-validation figure instead (fit_pipeline)
+    cv_eval = getattr(pipeline_model, "cv_eval_", None)
+    if cv_eval is not None:
+        meta["cvAccuracy"] = f"{cv_eval['acc'] * 100:.1f}%"
+        meta["cvDesign"] = f"{len(cv_eval['repeat_acc'])} x {cv_eval['folds']}-fold"
 
     meta["root accuracy"] = f"{calculate_base_accuracy(dt_df, predictor_var) * 100:.1f}%"
     meta["train accuracy (smoothed)"] = f"{calculate_tree_accuracy(pipeline_model, dt_df, predictor_var) * 100:.1f}%"

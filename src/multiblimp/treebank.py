@@ -19,6 +19,16 @@ from .languages import FLATTEN_SPAN_LANGS, HIEROGLYPH_LANGS, hiero_signs, sent_i
 from .span_flatten import flatten_spans
 
 _SENT_ID_PREFIX_RE = re.compile(r"^[a-z]+")
+BLOCKED_FEATURES = {"ExtPos"}   # removed from every token on load
+
+
+def drop_blocked_features(treebank):
+    for tree in treebank:
+        for tok in tree:
+            feats = tok.get("feats")
+            if feats and not BLOCKED_FEATURES.isdisjoint(feats):
+                tok["feats"] = {f: v for f, v in feats.items() if f not in BLOCKED_FEATURES} or None
+    return treebank
 
 
 def has_typo(item):
@@ -350,7 +360,7 @@ class Treebank:
                         tree for tree in treebank
                         if not is_treebank_row_excluded(tree.metadata.get("treebank", "").split("/")[0])
                     ]
-                return treebank
+                return drop_blocked_features(treebank)
             append_log("missing_pickles", f"{lang}\t{pickle_path}")
 
         treebank_glob = os.path.join(resource_dir, UD_PATH, f"UD_{lang}-*/*.conllu")
@@ -441,7 +451,7 @@ class Treebank:
                     item["form"] = remove_hebrew_cantillation(item["form"])
                     item["lemma"] = remove_hebrew_cantillation(item["lemma"])
 
-        return treebank
+        return drop_blocked_features(treebank)
 
 
 # ---- line numbers in the UD .conllu files, for locating an extracted instance in its source file ----

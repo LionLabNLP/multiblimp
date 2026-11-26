@@ -2,6 +2,7 @@
 import hashlib
 import json
 import os
+import re
 from collections import Counter, defaultdict
 from datetime import date
 from pathlib import Path
@@ -11,6 +12,7 @@ import pandas as pd
 import pyarrow as pa
 import pyarrow.parquet as pq
 
+from agreement_trees.taxonomy import NPA_FEATURE_NAMES
 from multiblimp.benchmark_exclusions import benchmark_exclusions
 from multiblimp.downsample import (
     ATTRACTOR_CLASSES, CATEGORICAL, LEMMA_CAP, MAX_TOKENS, MIN_PAIRS, N_ITEMS, Condition, balance_columns, balance_features,
@@ -32,6 +34,21 @@ def pair_id(lang: str, cond: str, deprel: str, pair_key: str) -> str:
     """Stable id of a pair: lang, condition, deprel and pair_key (treebank, sentence id, swapped token,
     swapped feature, swapped form, see add_sentence_strings)."""
     return _hash(f"{lang}|{cond}|{deprel}|{pair_key}", 16)
+
+
+NP_TARGET = re.compile(r"^[A-Z]+-[A-Z]+_")
+
+
+def np_condition(cond: str, deprel: str) -> bool:
+    """Whether a pair file is a noun-phrase target ("HEAD-ADJ_G"), not a verb family."""
+    return not deprel and NP_TARGET.match(cond) is not None
+
+
+def swap_label(cond: str, kind: str) -> str:
+    """The benchmark condition of a noun-phrase pair: the reinflected role and the feature, e.g. "ADJ_Gender" for
+    HEAD-ADJ_G and for DET-ADJ_G with the adjective swapped."""
+    feat = cond.split("_", 1)[1]
+    return f"{str(kind).upper()}_{NPA_FEATURE_NAMES.get(feat, feat)}"
 
 
 def pair_files(pairs_dir, langs=None, conds=None):
@@ -56,7 +73,7 @@ def apply_surface(df: pd.DataFrame, surface_path) -> pd.DataFrame:
     return df
 
 
-SLIM_IDENTITY = ["pair_id", "lang", "phenomenon", "deprel", "treebank", "sent_id", "sen_str", "wrong_sen_str", "sen",
+SLIM_IDENTITY = ["pair_id", "lang", "phenomenon", "source_target", "deprel", "treebank", "sent_id", "sen_str", "wrong_sen_str", "sen",
                  "pair_key", "sen_hash", "swap_kind", "swap_idx", "swap_ufeat", "feature_vals", "leaf_id", "leaf_top1_acc",
                  "surface_status", "alt_phenomena", *ATTRACTOR_COLUMNS]
 SLIM_DERIVED = ["idx_a", "idx_b", "word_order", "distance", "length", "pos_a", "pos_b",
@@ -68,13 +85,14 @@ FEATURES_DIR = "features"
 META_DIR = "meta"
 
 
-def slim_frame(df: pd.DataFrame, lang: str, cond: str, deprel: str) -> pd.DataFrame:
+def slim_frame(df: pd.DataFrame, lang: str, cond: str, deprel: str, phenomenon: str = None) -> pd.DataFrame:
     """The benchmark table of one condition's pairs (a correct_swaps frame with pair_id): the sentences, the pair's
-    identity and the markers the sampling balances; the pair's two role positions are idx_a/idx_b."""
+    identity and the markers the sampling balances; the pair's two role positions are idx_a/idx_b. phenomenon is
+    the benchmark condition (swap_label for noun phrases), cond the pair file's own target (source_target)."""
     df = df.reset_index(drop=True)
     roles = condition_roles(cond, deprel)
     feats = balance_features(df, roles, cond)
-    out = df.assign(lang=lang, phenomenon=cond, deprel=deprel)
+    out = df.assign(lang=lang, phenomenon=phenomenon or cond, source_target=cond, deprel=deprel)
     out = out[[c for c in SLIM_IDENTITY if c in out]].copy()
     out["treebank"] = out["treebank"].astype(str)
     out["sent_id"] = out["sent_id"].astype(str)
@@ -101,21 +119,22 @@ def write_parquet_safe(df: pd.DataFrame, path) -> None:
 def write_language(out_dir, lang: str, parts: list) -> None:
     """<out_dir>/<lang>.parquet (the slim table of every selected pair of the language, one row per pair),
     features/<lang>.parquet (the same pairs with all columns, joined by pair_id; sen_tokens is the token list) and meta/<lang>.json.
-    parts: (frame with pair_id, cond, deprel, meta) for each condition."""
-    slim = pd.concat([slim_frame(df, lang, cond, deprel) for df, cond, deprel, _ in parts], ignore_index=True)
+    parts: (frame with pair_id, cond, deprel, meta, phenomenon or None) for each source file and condition."""
+    slim = pd.concat([slim_frame(df, lang, cond, deprel, phenomenon) for df, cond, deprel, _, phenomenon in parts], ignore_index=True)
     if not slim["pair_id"].is_unique:
         raise ValueError(f"{lang}: pair_id is not unique across the conditions")
-    wide = pd.concat([df.assign(lang=lang, phenomenon=cond, deprel=deprel) for df, cond, deprel, _ in parts], ignore_index=True)
+    wide = pd.concat([df.assign(lang=lang, phenomenon=phenomenon or cond, source_target=cond, deprel=deprel)
+                      for df, cond, deprel, _, phenomenon in parts], ignore_index=True)
     wide = wide.copy()   # consolidate the ~1,400 columns before adding two more
     wide["wordform_unattested"] = wordform_unattested(wide)
     wide["spacing_artifact"] = wide["spacing_artifact"].fillna(False).astype(bool) if "spacing_artifact" in wide else False
-    first = ["pair_id", "lang", "phenomenon", "deprel"]
+    first = ["pair_id", "lang", "phenomenon", "source_target", "deprel"]
     wide = wide[first + [c for c in wide.columns if c not in first]]
     slim, wide = slim.rename(columns=BENCHMARK_NAMES), wide.rename(columns=BENCHMARK_NAMES)
     out_dir = str(out_dir)
     write_parquet_safe(slim, os.path.join(out_dir, f"{lang}.parquet"))
     write_parquet_safe(wide, os.path.join(out_dir, FEATURES_DIR, f"{lang}.parquet"))
-    meta = {f"{cond}/{deprel}" if deprel else cond: meta for _, cond, deprel, meta in parts if meta}
+    meta = {f"{cond}/{deprel}" if deprel else cond: meta for _, cond, deprel, meta, _ in parts if meta}
     if meta:
         os.makedirs(os.path.join(out_dir, META_DIR), exist_ok=True)
         with open(os.path.join(out_dir, META_DIR, f"{lang}.json"), "w") as f:
@@ -238,24 +257,55 @@ def build_benchmark(pairs_dir, out_dir, langs=None, conds=None, n_items=N_ITEMS,
     cells, languages, before, after, n_pairs = [], {}, {}, {}, 0
     too_small, n_repeats, cleaning = {}, 0, Counter()
     for lang, files in sorted(by_lang.items()):
-        conditions, kept_files, cleaned, phenomena, no_flag = [], [], {}, {}, 0
+        conditions, pieces, phenomena, source_info, cell_deprel, no_flag = [], {}, {}, {}, {}, 0
         for path, cond, deprel in files:
-            name = f"{cond}/{deprel}" if deprel else cond
-            if cond in benchmark_exclusions.get(lang, ()):
+            source = f"{cond}/{deprel}" if deprel else cond
+            if cond in benchmark_exclusions.get(lang, ()) or cond in benchmark_exclusions.get("*", ()):
                 cleaning["config_excluded"] += pq.ParquetFile(path).metadata.num_rows
                 continue
             names = set(pq.ParquetFile(path).schema_arrow.names)
             no_flag += "spacing_artifact" not in names
             df = _clean(path, [c for c in balance_columns(condition_roles(cond, deprel)) + ["wrong_sen_str"] if c in names], cleaning)
-            if len(df):
-                cleaned[name], phenomena[name] = df, cond
+            if not len(df):
+                continue
+            source_info[source] = (path, cond, deprel)
+            if np_condition(cond, deprel):
+                # a noun-phrase pair belongs to the condition of the token that was reinflected
+                kinds = df["swap_kind"].astype(str) if "swap_kind" in df else pd.Series("?", index=df.index)
+                known = df["swap_kind"].notna() & (kinds != "?") if "swap_kind" in df else kinds != "?"
+                cleaning["no_swap_kind"] += int((~known).sum())
+                for kind, piece in df[known].groupby(kinds[known]):
+                    label = swap_label(cond, kind)
+                    pieces[(label, source)] = piece.reset_index(drop=True)
+                    phenomena[label], cell_deprel[label] = label, ""
+            else:
+                pieces[(source, source)] = df
+                phenomena[source], cell_deprel[source] = cond, deprel
+        by_name = defaultdict(dict)
+        for (name, source), piece in pieces.items():
+            by_name[name][source] = piece
+        for name, sources in by_name.items():
+            if len(sources) > 1:   # the same sentence pair under several role pairs (HEAD-ADJ_G and DET-ADJ_G): the rarer source keeps it
+                sources, _, removed = dedupe_across_conditions(sources, {s: s for s in sources})
+                cleaning["repeated_in_condition"] += removed
+                by_name[name] = sources
+        cleaned = {name: pd.concat([p.assign(_source=src) for src, p in sources.items()], ignore_index=True)
+                   for name, sources in by_name.items()}
         cleaned, alternatives, removed = dedupe_across_conditions(cleaned, phenomena)
         n_repeats += removed
-        for path, cond, deprel in files:
-            name = f"{cond}/{deprel}" if deprel else cond
-            if name in cleaned and len(cleaned[name]):
-                conditions.append(Condition(name, condition_roles(cond, deprel), balance_features(cleaned[name], condition_roles(cond, deprel), name)))
-                kept_files.append((path, cond, deprel))
+        for name, frame in cleaned.items():
+            if not len(frame):
+                continue
+            feats = []
+            for source, piece in frame.groupby("_source", sort=True):
+                _, cond, deprel = source_info[source]
+                f = balance_features(piece, condition_roles(cond, deprel), name)
+                if np_condition(cond, deprel):   # leaf numbers are per tree, and a condition can pool several
+                    f["leaf_id"] = source + ":" + f["leaf_id"]
+                f["source"] = source
+                feats.append(f)
+            roles = condition_roles(*source_info[next(iter(by_name[name]))][1:])
+            conditions.append(Condition(name, roles, pd.concat(feats, ignore_index=True)))
         if not conditions:
             continue
         available = sum(len(c) for c in conditions)
@@ -283,30 +333,34 @@ def build_benchmark(pairs_dir, out_dir, langs=None, conds=None, n_items=N_ITEMS,
         n_pairs += total
 
         selected_rows, parts = [], []
-        for (path, cond, deprel), c in zip(kept_files, conditions):
+        for c in conditions:
             rows = chosen[c.name]
             picked = c.features.iloc[rows]
-            keep_ids = {pair_id(lang, cond, deprel, key) for key in picked["pair_key"]}
+            cond, deprel = phenomena[c.name], cell_deprel[c.name]
             cells.append({"lang": lang, "cond": cond, "deprel": deprel, "available": len(c), "selected": len(rows),
                           "ambiguous": _ambiguous(c.features), "ambiguous_selected": _ambiguous(picked),
-                          "available_markers": _distribution(c.features), "selected_markers": _distribution(picked)})
+                          "available_markers": _distribution(c.features), "selected_markers": _distribution(picked),
+                          "sources": {s: {"available": int((c.features["source"] == s).sum()),
+                                          "selected": int((picked["source"] == s).sum())}
+                                      for s in sorted(c.features["source"].unique())}})
             selected_rows.append(picked)
             before[f"{lang}/{cond}"] = {tb: int(n) for tb, n in c.features["treebank"].value_counts().items()}
             after[f"{lang}/{cond}"] = {tb: int(n) for tb, n in picked["treebank"].value_counts().items()}
-            if not keep_ids:
-                continue
-            df = pd.read_parquet(path)
-            if (path.parent / SURFACE_FILE).exists():
-                df = apply_surface(df, path.parent / SURFACE_FILE)
-            df.insert(0, "pair_id", [pair_id(lang, cond, deprel, key) for key in df["pair_key"]])
-            df["sen_hash"] = [_hash(sen, 12) for sen in df["sen_str"]]
-            df = df[df["pair_id"].isin(keep_ids)].drop_duplicates("pair_id")
-            alt = alternatives[c.name]
-            df["alt_phenomena"] = [alt.get(key, []) for key in df["pair_key"]]
-            meta_path = path.parent / "meta.json"
-            meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
-            meta.pop("examples", None)
-            parts.append((df, cond, deprel, meta))
+            for source, chosen_pairs in picked.groupby("source"):
+                path, src_cond, src_deprel = source_info[source]
+                keep_ids = {pair_id(lang, src_cond, src_deprel, key) for key in chosen_pairs["pair_key"]}
+                df = pd.read_parquet(path)
+                if (path.parent / SURFACE_FILE).exists():
+                    df = apply_surface(df, path.parent / SURFACE_FILE)
+                df.insert(0, "pair_id", [pair_id(lang, src_cond, src_deprel, key) for key in df["pair_key"]])
+                df["sen_hash"] = [_hash(sen, 12) for sen in df["sen_str"]]
+                df = df[df["pair_id"].isin(keep_ids)].drop_duplicates("pair_id")
+                alt = alternatives[c.name]
+                df["alt_phenomena"] = [alt.get(key, []) for key in df["pair_key"]]
+                meta_path = path.parent / "meta.json"
+                meta = json.loads(meta_path.read_text()) if meta_path.exists() else {}
+                meta.pop("examples", None)
+                parts.append((df, src_cond, src_deprel, meta, cond))
 
         if parts:
             write_language(out_dir, lang, parts)
@@ -339,7 +393,7 @@ def build_benchmark(pairs_dir, out_dir, langs=None, conds=None, n_items=N_ITEMS,
         "lemma_cap": lemma_cap,
         "max_tokens": max_tokens,
         "seed": seed,
-        "method": "per language: conditions served round-robin; within a condition a greedy draw with weight "
+        "method": "per language: noun-phrase pairs are grouped into conditions by the reinflected role and feature (ADJ_Gender; source_target keeps the pair file); conditions served round-robin; within a condition a greedy draw with weight "
                   "prod(1 / (1 + times the value is already sampled)) over " + ", ".join((*CATEGORICAL, "attractor classes", "lemmas")) +
                   "; a sentence pair found in several conditions stays in the rarest one (alt_phenomena lists the others); a lemma takes at most lemma_cap of the sample, a sentence one pair (both relaxed if the quota is not met); pairs with an ambiguous swap value (feature_vals with '|') are drawn only once a condition has no other pair left and count fractionally for each of their values",
         "n_pairs": n_pairs,

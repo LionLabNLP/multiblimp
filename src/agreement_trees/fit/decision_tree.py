@@ -4,9 +4,10 @@ import os
 import re
 import warnings
 
+from scipy import sparse
 from sklearn.tree import DecisionTreeClassifier
 from sklearn.compose import ColumnTransformer
-from sklearn.model_selection import train_test_split
+from sklearn.model_selection import StratifiedKFold, train_test_split
 from sklearn.preprocessing import OneHotEncoder
 from sklearn.pipeline import Pipeline
 from sklearn.tree import _tree
@@ -129,6 +130,22 @@ def _prepare_fit_frame(X: pd.DataFrame, categorical_cols: list[str], numeric_col
     return _compact_dtypes(X, categorical_cols, numeric_cols)
 
 
+def _is_lemma_col(col: str) -> bool:
+    """A token's, child's or sibling's lemma column."""
+    return col.endswith("_lemma") or "-lemma_" in col
+
+
+def _blank_indicators(X: pd.DataFrame, categorical_cols: list[str]) -> set[str]:
+    """The encoded names the tree must not split on: every lemma column's "missing" indicator, and all
+    indicators of one that states fewer than two lemmas (they would only separate stated from missing)."""
+    names = set()
+    for col in filter(_is_lemma_col, categorical_cols):
+        values = set(X[col].unique())
+        blank = values if len(values - {MISSING}) < 2 else {MISSING}
+        names.update(f"cat__{col}_{value}" for value in blank)
+    return names
+
+
 def _build_and_fit_pipeline(
     model_type,
     X_train: pd.DataFrame,
@@ -139,7 +156,8 @@ def _build_and_fit_pipeline(
     min_samples_leaf: int,
     min_impurity_decrease: float,
 ) -> Pipeline:
-    """Build and fit an OHE + DecisionTree sklearn Pipeline on pre-filled X."""
+    """Build and fit an OHE + DecisionTree sklearn Pipeline on pre-filled X. A missing lemma is never a split:
+    the tree is fit with those indicator columns blank (_blank_indicators)."""
 
     if model_type != "decision_tree":
         raise ValueError(f"unknown model_type {model_type!r}")
@@ -169,9 +187,37 @@ def _build_and_fit_pipeline(
             ),
         ]
     )
-    model.fit(X_train, y_train)
+    encoded = preprocessor.fit_transform(X_train)
+    blank = np.isin(preprocessor.get_feature_names_out(), list(_blank_indicators(X_train, categorical_cols)))
+    if blank.any():
+        if sparse.issparse(encoded):
+            encoded = encoded @ sparse.diags((~blank).astype(float))
+            encoded.eliminate_zeros()
+        else:
+            encoded[:, blank] = 0
+    model.named_steps["clf"].fit(encoded, y_train)
 
     return model
+
+
+def cv_accuracy(X, y, categorical_cols, numeric_cols, max_depth, min_samples_leaf, min_impurity_decrease,
+                folds: int, repeats: int, random_state: int = RND) -> dict:
+    """Cross-validated accuracy of the same fit on prepared X, folds stratified by label: {"acc": the mean,
+    "repeat_acc": one value per repeat, "rows", "folds"}."""
+    accs = []
+    for repeat in range(repeats):
+        splitter = StratifiedKFold(folds, shuffle=True, random_state=random_state + repeat)
+        with warnings.catch_warnings():
+            # a label with fewer rows than folds is expected on small trees
+            warnings.filterwarnings("ignore", message="The least populated class")
+            splits = list(splitter.split(X, y))
+        right = 0
+        for train, held in splits:
+            model = _build_and_fit_pipeline("decision_tree", X.iloc[train], y.iloc[train], categorical_cols,
+                                            numeric_cols, max_depth, min_samples_leaf, min_impurity_decrease)
+            right += int((model.predict(X.iloc[held]) == y.iloc[held].values).sum())
+        accs.append(right / len(X))
+    return {"acc": sum(accs) / len(accs), "repeat_acc": accs, "rows": len(X), "folds": folds}
 
 
 def fit_pipeline(
@@ -184,24 +230,28 @@ def fit_pipeline(
     test_size: float | None = None,
     random_state: int = RND,
     test_index=None,
+    cv: dict | None = None,
 ) -> tuple[Pipeline, pd.DataFrame, pd.DataFrame | None, pd.Series, pd.Series | None]:
     """
     Infer column types, fill missing values, optionally split, build and fit a DT Pipeline.
     Returns (model, X_train, X_test, y_train, y_test).
-    X_test and y_test are None when test_size is None (no train/test split).
+    X_test and y_test are None when there is no train/test split.
     test_index (row labels of X) overrides test_size/random_state with an
     explicit held-out set.
+    cv ({"below_rows", "folds", "repeats"}): with fewer than below_rows rows (and no test_index), fit on
+    every row and set model.cv_eval_ (cv_accuracy) instead of splitting.
     """
     categorical_cols, numeric_cols = _infer_column_types(X.columns.tolist())
     min_support = max(min_samples_leaf, int(0.01 * len(X)))
     categorical_cols = _prune_rare_categoricals(X, categorical_cols, min_support)
     X = _prepare_fit_frame(X, categorical_cols, numeric_cols)
+    cross_validate = cv is not None and test_index is None and len(X) < cv["below_rows"]
 
     if test_index is not None:
         test_mask = X.index.isin(test_index)
         X_train, X_test = X[~test_mask], X[test_mask]
         y_train, y_test = y[~test_mask], y[test_mask]
-    elif test_size is not None:
+    elif test_size is not None and not cross_validate:
         X_train, X_test, y_train, y_test = train_test_split(
             X, y, test_size=test_size, random_state=random_state
         )
@@ -218,6 +268,9 @@ def fit_pipeline(
         min_samples_leaf,
         min_impurity_decrease,
     )
+    if cross_validate:
+        model.cv_eval_ = cv_accuracy(X, y, categorical_cols, numeric_cols, max_depth, min_samples_leaf,
+                                     min_impurity_decrease, cv["folds"], cv["repeats"], random_state)
     return model, X_train, X_test, y_train, y_test
 
 
@@ -237,11 +290,12 @@ def fit_dt(
     predictor_var="deprel_order",
     drop_unk=True,
     test_index=None,
+    cv=None,
 ):
     """Fit the tree on full_df's rows (unk rows dropped with drop_unk) to predict `predictor_var`, from every
     column except the omitted ones (omit_feats plus META_FEATURES, *_idx, *_dir, *_form_orig and the other
     agreement labels). The omitted columns are re-attached to the returned frame. test_index: row labels
-    held out instead of a random test_size split.
+    held out instead of a random test_size split. cv: cross-validate small frames instead (fit_pipeline).
 
     Returns (model, X_train enriched by set_dt_features_in_df, y_train, unk_counts), or
     (None, None, None, unk_counts) when too few rows remain. unk_counts splits the dropped unk rows by
@@ -309,10 +363,10 @@ def fit_dt(
         col for col in sub_condition_on
         if is_feature_col(col) and col not in X.columns and full_df[col].notna().any()
     )
-    # upos columns (head_pos, ...) are constant by construction but shown in the tables: restore them too
+    # constant upos is shown in the tables and constant lemmas are needed to reinflect: restore them too
     omit_feats.update(
         col for col in sub_condition_on
-        if col.endswith("_pos") and col not in X.columns and full_df[col].notna().any()
+        if col.endswith(("_pos", "_lemma")) and col not in X.columns and full_df[col].notna().any()
     )
 
     y = sub_df[predictor_var].copy()
@@ -327,6 +381,7 @@ def fit_dt(
         min_impurity_decrease=min_impurity_decrease,
         test_size=test_size,
         test_index=test_index,
+        cv=cv,
     )
 
     if X_test is not None and len(X_test):
@@ -356,6 +411,8 @@ def fit_dt(
         print("Train acc", model.score(X_train, y_train))
         if X_test is not None:
             print("Test acc ", model.score(X_test, y_test))
+        if hasattr(model, "cv_eval_"):
+            print("CV acc   ", model.cv_eval_["acc"])
 
     return model, X_train, y_train, unk_counts
 
