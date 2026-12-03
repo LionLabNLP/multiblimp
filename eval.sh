@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Usage: ./eval.sh <hf model id> [gpu] [extra eval_model.py args]
-# Scores the benchmark in the background; the log is output/model_results/logs/<model>__<dtype>_run.log. DTYPE=float32 overrides the default.
+# Scores the benchmark in the background; the log is output/model_results/logs/<model>__<dtype>[__chat|__chat_nosys|__assistant]_run.log. DTYPE=float32 overrides the default.
 # WAIT=1 runs in the foreground (for sequential loops).
 set -euo pipefail
 cd "$(dirname "$0")"
@@ -11,7 +11,17 @@ shift $(( $# < 2 ? $# : 2 ))
 EXTRA=("$@")
 DTYPE=${DTYPE:-bfloat16}
 
-LOG=output/model_results/logs/${MODEL//\//__}__${DTYPE}_run.log
+# --chat runs get the results folder's suffix in the log name
+SUFFIX= PREV_ARG=
+for arg in ${EXTRA[@]+"${EXTRA[@]}"}; do
+  [[ $arg == --chat=* ]] && PREV_ARG=--chat arg=${arg#*=}
+  if [[ $PREV_ARG == --chat ]]; then
+    case $arg in default) SUFFIX=__chat ;; nosys) SUFFIX=__chat_nosys ;; assistant) SUFFIX=__assistant ;; esac
+  fi
+  PREV_ARG=$arg
+done
+
+LOG=output/model_results/logs/${MODEL//\//__}__${DTYPE}${SUFFIX}_run.log
 mkdir -p "$(dirname "$LOG")"
 
 export CUDA_VISIBLE_DEVICES=$GPU
