@@ -56,7 +56,7 @@ udlang2iso639 = {
     "Greek": "Modern Greek (1453-)",
     "Guajajara": "Guajajára",
     "Gwichin": "Gwich'in",
-    "Karo": "Karo (Ethiopia)",
+    "Karo": "Karo (Brazil)",
     "Kiche": "K'iche'",
     "Kullvi": "Kullu Pahari",  # kfx
     "Komi Permyak": "Komi-Permyak",

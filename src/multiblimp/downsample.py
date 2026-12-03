@@ -122,7 +122,7 @@ def balance_features(df: pd.DataFrame, roles: tuple, name: str) -> pd.DataFrame:
     for name, count in counts.items():
         out[f"attractor_{name}"] = known & (count > 0)
     for key, role in (("lemma_a", role_a), ("lemma_b", role_b)):
-        lemma = column(f"{role}_lemma", "").fillna("").astype(str).str.lower()
+        lemma = column(f"{role}_lemma", "").astype(object).fillna("").astype(str).str.lower()
         out[key] = lemma.where(~lemma.isin(NO_LEMMA), "")
     if "sen_str" in df:
         out["sentence"] = df["sen_str"].astype(str)

@@ -56,7 +56,7 @@ def require_gpu_only(model):
                            f"(e.g. {', '.join(offloaded[:3])}); use more GPUs")
 
 
-CHAT_MODES = ("default", "nosys")
+CHAT_MODES = ("default", "nosys", "assistant")
 _PLACEHOLDER = ""
 
 
@@ -64,11 +64,16 @@ def chat_prefix(tokenizer, mode: str) -> str:
     """The chat template's text up to where a user message's content starts, so the sentence is scored as the user's
     message. mode "default": the template as it is, including any system prompt it adds on its own; "nosys": after an
     empty system message, which keeps templates from adding their default system prompt (falls back to the plain user
-    turn when the template rejects a system message)."""
+    turn when the template rejects a system message).
+    mode "assistant": instead, the text up to where the reply to an empty user message starts, with thinking switched
+    off where the template has that switch, so the sentence is scored as the model's reply."""
     if mode not in CHAT_MODES:
         raise ValueError(f"chat mode must be one of {CHAT_MODES}, not {mode!r}")
     if not getattr(tokenizer, "chat_template", None):
         raise ValueError("the tokenizer has no chat template")
+    if mode == "assistant":
+        return tokenizer.apply_chat_template([{"role": "user", "content": ""}], tokenize=False,
+                                             add_generation_prompt=True, enable_thinking=False)
     user = [{"role": "user", "content": _PLACEHOLDER}]
     messages = user
     if mode == "nosys":
@@ -152,7 +157,7 @@ def _read_scores(path, empty: pd.DataFrame) -> pd.DataFrame:
 def evaluate(model: str, pairs: pd.DataFrame, results_dir, dtype="float32", device="cuda", batch_size="auto:8",
              max_batch_size=1024, lm=None, rescore=False, softmax_dtype="float32", benchmark_ids=None,
              parallelize=False, chat=None, phenomena=None):
-    """Score the pairs not yet in <results_dir>/<model>__<dtype>[__softmax_<dtype>][__chat|__chat_nosys]/scores.parquet
+    """Score the pairs not yet in <results_dir>/<model>__<dtype>[__softmax_<dtype>][__chat|__chat_nosys|__assistant]/scores.parquet
     with an lm-eval HFLM
     and write the scores and accuracy.csv there. accuracy.csv covers every stored score of a benchmark pair, not only
     the pairs given here (lang x phenomenon cells, a (lang, ALL) macro row per language, an (ALL, ALL) macro row); it
@@ -167,13 +172,13 @@ def evaluate(model: str, pairs: pd.DataFrame, results_dir, dtype="float32", devi
     renamed condition needs no rescoring (pair_ids and sentences are what a stored score is tied to).
     parallelize: split one model over all visible GPUs (for models too big for one).
     chat: None scores each sentence after BOS; "default" or "nosys" scores it as the user's message in the model's
-    chat template (see chat_prefix).
+    chat template, "assistant" as the model's reply (see chat_prefix).
     Returns (stored scores of the benchmark pairs, accuracy table, output dir)."""
     suffix = "" if softmax_dtype == "float32" else f"__softmax_{softmax_dtype}"
     if chat is not None:
         if chat not in CHAT_MODES:
             raise ValueError(f"chat must be None or one of {CHAT_MODES}, not {chat!r}")
-        suffix += "__chat" if chat == "default" else f"__chat_{chat}"
+        suffix += {"default": "__chat", "nosys": "__chat_nosys", "assistant": "__assistant"}[chat]
     out_dir = os.path.join(results_dir, f"{model.replace('/', '__')}__{dtype}{suffix}")
     os.makedirs(out_dir, exist_ok=True)
     scores_path = os.path.join(out_dir, "scores.parquet")

@@ -268,7 +268,7 @@ button#csvBtn:hover { border-color:var(--accent); color:var(--accent); }
 .scroll .mx thead th:not(.lang):not(.total):not(.feat) { position:static; }
 .scroll .mx thead th.feat { position:relative; }
 .mx thead th.feat { height:7.6rem; vertical-align:bottom; padding:0; width:1.9rem; min-width:1.9rem; position:relative; }
-.mx thead th.feat > a { position:absolute; left:50%; bottom:.3rem; transform-origin:0 100%; transform:rotate(-58deg); white-space:nowrap; font-weight:400; font-size:.76rem; text-decoration:none; color:var(--text); }
+.mx thead th.feat > a, .mx thead th.feat > span { position:absolute; left:50%; bottom:.3rem; transform-origin:0 100%; transform:rotate(-58deg); white-space:nowrap; font-weight:400; font-size:.76rem; text-decoration:none; color:var(--text); }
 .mx thead th.feat > a:hover { color:var(--accent); text-decoration:underline; }
 .mx td.cell { text-align:right; font-variant-numeric:tabular-nums; min-width:1.9rem; }
 .mx td.cell a { color:inherit; text-decoration:none; }
@@ -552,7 +552,7 @@ function drawMatrix() {
   const head = `<tr><th class="lang" rowspan="3">Language</th>${tier(bands(c => c.category, c => c.category))}<th class="total" rowspan="3">Total</th></tr>` +
     `<tr>${tier(bands(c => c.category + '|' + c.head, c => c.head))}</tr>` +
     `<tr>${conds.map(c => { const dirs = treeDirs(pooled(inScope.filter(x => x.cond === c.cond)));   // a header pooling several trees links to none
-      return `<th class="feat" title="${esc(c.label)}">${dirs.length === 1 ? `<a href="${treesBase()}${dirs[0][0]}/index.html">${esc(c.feature)}</a>` : esc(c.feature)}</th>`; }).join('')}</tr>`;
+      return `<th class="feat" title="${esc(c.label)}">${dirs.length === 1 ? `<a href="${treesBase()}${dirs[0][0]}/index.html">${esc(c.feature)}</a>` : `<span>${esc(c.feature)}</span>`}</th>`; }).join('')}</tr>`;
   const body = rows.map(l => { let total = 0;
     const tds = conds.map(cd => { const c = value[l + '|' + cd.cond]; const n = c ? c[mode] : 0; total += n;
       if (!n) return '<td class="cell"></td>';

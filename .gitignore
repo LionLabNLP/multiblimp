@@ -1,5 +1,6 @@
 resources/unimorph/*
 !resources/unimorph/*.sh
+resources/unimorphissues/
 
 resources/ud
 !resources/ud/changelog.sh
@@ -32,3 +33,4 @@ docs/*
 !docs/lookup_tables_walkthrough.md
 .Rhistory
 deprel_entropy.csv
+resources/gemini.txt

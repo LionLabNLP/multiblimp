@@ -9,6 +9,7 @@ macro rows: (lang, ALL) per language and (ALL, ALL) overall). Both files are ove
 --chat default|nosys scores each sentence as the user's message in the model's chat template (with the template's own
 system prompt, or after an empty system message) instead of after BOS; only the sentence's tokens are scored, not the
 end-of-turn marker. The folder gets a __chat or __chat_nosys suffix.
+--chat assistant scores it as the model's reply to an empty user message (thinking off); suffix __assistant.
 
 Usage (any directory):
   python3 eval_model.py --model Qwen/Qwen3-0.6B --device mps --langs French
@@ -42,7 +43,7 @@ if __name__ == "__main__":
     parser.add_argument("--device", default="cuda", help="cuda, mps or cpu")
     parser.add_argument("--parallelize", action="store_true", help="split the model over all visible GPUs (e.g. ./eval.sh <model> 0,1 --parallelize); slower than one GPU, only for models too big for one")
     parser.add_argument("--chat", choices=CHAT_MODES, default=None,
-                        help="score sentences as the user's message in the chat template: default = with the template's own system prompt, nosys = after an empty system message")
+                        help="score sentences inside the chat template. As the user's message: default = with the template's own system prompt, nosys = after an empty system message. assistant = as the reply to an empty user message")
     parser.add_argument("--hf_token", default="hf_token.txt", help="File containing an HF token")
     args = parser.parse_args()
 

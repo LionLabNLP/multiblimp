@@ -26,7 +26,7 @@ echo -e "être\tsommes\tV|IND;PRS;1;PL\têtre|X" >> fra/fra.segmentations
 echo -e "être\têtes\tV|IND;PRS;2;PL\têtre|X" >> fra/fra.segmentations
 echo -e "être\tsont\tV|IND;PRS;3;PL\têtre|X" >> fra/fra.segmentations
 
-echo -e "mettre\tmet\tV|IND;PRS;3;SG\têtre|X" >> fra/fra.segmentations
+echo -e "mettre\tmet\tV|IND;PRS;3;SG\tmettre|X" >> fra/fra.segmentations
 
 # English
 sed -nE "s/([a-z]+)\t[a-z]+\tV;PRS;3;SG/\1\t\1\tV;PRS;3;PL/p" eng/eng >> eng/eng
@@ -111,20 +111,21 @@ sed "s/ARBAB3S/ARGAB3S/" ckt/ckt > ckt/ckt2; mv ckt/ckt2 ckt/ckt
 sed "s/SUP/SPRL/" afr/afr > afr/afr2; mv afr/afr2 afr/afr
 
 # Swedish
+git -C swe checkout -q HEAD -- swe.segmentations
 sed -E "/\tV;/s/;SG//" swe/swe > swe/swe2; mv swe/swe2 swe/swe
 sed -E "/\tV;/s/;PL//" swe/swe > swe/swe2; mv swe/swe2 swe/swe
-awk -F'\t' -v OFS='\t' '{gsub(/[;|]SG/,"",$3); gsub(/[;|]PL/,"",$3); print}' swe/swe.segmentations > swe/swe.segmentations2
+awk -F'\t' -v OFS='\t' '$3 ~ /^V[;|]/ {gsub(/[;|]SG/,"",$3); gsub(/[;|]PL/,"",$3)} {print}' swe/swe.segmentations > swe/swe.segmentations2
 mv swe/swe.segmentations2 swe/swe.segmentations
-# MASC+FEM is Swedish common gender (UD Gender=Com), mapped as COMN
+# MASC+FEM is Swedish common gender (UD Gender=Com), mapped as COMN; FEM+NEUT likewise COMN+NEUT
 sed -E "s/MASC\+FEM/COMN/" swe/swe > swe/swe2; mv swe/swe2 swe/swe
-sed -E "s/MASC\+FEM/COMN/" swe/swe.segmentations > swe/swe.segmentations2; mv swe/swe.segmentations2 swe/swe.segmentations
+sed -E "s/MASC\+FEM/COMN/; s/FEM\+NEUT/COMN+NEUT/" swe/swe.segmentations > swe/swe.segmentations2; mv swe/swe.segmentations2 swe/swe.segmentations
 
 # Southern Kurdish: every line starts with a tab and ends in CRLF
 perl -pe 's/^\t//; s/\r$//' sdh/sdh > sdh/sdh2; mv sdh/sdh2 sdh/sdh
 
 # Whitespace around tags (Livvi/Veps/Karelian "PRIV ", Tajik, Chukchi, Ket, Bhojpuri)
 for f in olo/olo vep/vep krl/krl tgk/tgk ckt/ckt ket/ket bra/bra; do
-  perl -F'\t' -lane '$F[2] =~ s/\s*([;|])\s*/$1/g; $F[2] =~ s/^\s+|\s+$//g; print join("\t", @F)' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
+  perl -F'\t' -lane 'if (!/\S/) { print ""; next } $F[2] =~ s/\s*([;|])\s*/$1/g; $F[2] =~ s/^\s+|\s+$//g; print join("\t", @F)' "$f" > "$f.tmp" && mv "$f.tmp" "$f"
 done
 
 # Central Kurdish: only script-specific files exist; use the Latin-script gold + silver data (files lack final newlines; drop malformed rows)
