@@ -78,7 +78,7 @@ udlang2iso639 = {
     "Pesh": "Pech",
     "Serbian-Croatian-Bosnian": "Serbo-Croatian",
     "South Levantine Arabic": "Levantine Arabic",
-    "Teko": "Tektiteko",
+    "Teko": "Emerillon",
     "Tupinamba": "Tupinambá",
     "Uspanteko": "Uspanteco",
     "Western Sierra Puebla Nahuatl": "Zacatlán-Ahuacatlán-Tepetzintla Nahuatl",  # zaca1241, nhi
@@ -112,6 +112,8 @@ HIEROGLYPH_LANGS = {"Egyptian"}
 # languages whose multiword tokens are loaded as one token per written word (multiblimp.span_flatten): the treebank
 # segments words into morphemes that no lexicon lists and that cannot be written apart (UD_Amharic-ATT)
 FLATTEN_SPAN_LANGS = {"Amharic"}
+# languages whose multiword tokens are written as their components joined without space
+JOIN_SPAN_LANGS = {"Yupik"}
 
 
 def hiero_signs(hiero: str) -> str:

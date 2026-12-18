@@ -112,6 +112,12 @@ excluded_treebanks = {
     "Guarani": {
         "OldTuDeT": "historical",  # v2? -f: old language variant, but is only guarani treebank
     },
+    "Hausa": {  # speech transcribed with tone and length marks; AfriSUD (no features) stays
+        "EasternAutogramm": "invalid script",  # 2.19
+        "NorthernAutogramm": "invalid script",  # 2.19
+        "SouthernAutogramm": "invalid script",  # 2.19
+        "WesternAutogramm": "invalid script",  # 2.19
+    },
     "Hebrew": {
         "IAHLTwiki": "incompatible annotation",  # v1?: not included, "IAHLT" as "incompatible"
         "IAHLTknesset": "spoken",  # v1

@@ -11,7 +11,3 @@ UD_URL="https://lindat.mff.cuni.cz/repository/server/api/core/bitstreams/handle/
 curl -o "ud-treebanks-v${UD_VERSION}.tgz" "$UD_URL"
 
 tar -xvzf "ud-treebanks-v${UD_VERSION}.tgz"
-
-# Get the not-to-release data for Yupik-SLI, to avoid issues with morpheme segmentation.
-curl -L -o "./ud-treebanks-v${UD_VERSION}/UD_Yupik-SLI/ess_sli-ud-test.conllu" \
-  "https://raw.githubusercontent.com/UniversalDependencies/UD_Yupik-SLI/master/not-to-release/ess_sli-ud-test.merged.conllu"

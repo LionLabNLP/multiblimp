@@ -44,6 +44,8 @@ if __name__ == "__main__":
     parser.add_argument("--parallelize", action="store_true", help="split the model over all visible GPUs (e.g. ./eval.sh <model> 0,1 --parallelize); slower than one GPU, only for models too big for one")
     parser.add_argument("--chat", choices=CHAT_MODES, default=None,
                         help="score sentences inside the chat template. As the user's message: default = with the template's own system prompt, nosys = after an empty system message. assistant = as the reply to an empty user message")
+    parser.add_argument("--prefix_token", default=None,
+                        help="token put before each sentence instead of BOS (else EOS), e.g. '<|im_end|>'; not with --chat")
     parser.add_argument("--hf_token", default="hf_token.txt", help="File containing an HF token")
     args = parser.parse_args()
 
@@ -61,7 +63,8 @@ if __name__ == "__main__":
 
     scored, acc, out_dir = evaluate(args.model, pairs, args.results_dir, args.dtype, args.device,
                                     args.batch_size, args.max_batch_size, rescore=args.rescore, softmax_dtype=args.softmax_dtype,
-                                    benchmark_ids=benchmark_ids, parallelize=args.parallelize, chat=args.chat, phenomena=phenomena)
+                                    benchmark_ids=benchmark_ids, parallelize=args.parallelize, chat=args.chat, phenomena=phenomena,
+                                    prefix_token=args.prefix_token)
     print(acc.to_string(index=False))
     macro = acc[(acc["lang"] == "ALL") & (acc["phenomenon"] == "ALL")]["accuracy"].iloc[0]
     print(f"Macro accuracy (mean over languages, as the (ALL, ALL) row): {macro:.3f}")

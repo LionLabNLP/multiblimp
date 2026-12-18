@@ -156,7 +156,7 @@ def _read_scores(path, empty: pd.DataFrame) -> pd.DataFrame:
 
 def evaluate(model: str, pairs: pd.DataFrame, results_dir, dtype="float32", device="cuda", batch_size="auto:8",
              max_batch_size=1024, lm=None, rescore=False, softmax_dtype="float32", benchmark_ids=None,
-             parallelize=False, chat=None, phenomena=None):
+             parallelize=False, chat=None, phenomena=None, prefix_token=None):
     """Score the pairs not yet in <results_dir>/<model>__<dtype>[__softmax_<dtype>][__chat|__chat_nosys|__assistant]/scores.parquet
     with an lm-eval HFLM
     and write the scores and accuracy.csv there. accuracy.csv covers every stored score of a benchmark pair, not only
@@ -173,7 +173,11 @@ def evaluate(model: str, pairs: pd.DataFrame, results_dir, dtype="float32", devi
     parallelize: split one model over all visible GPUs (for models too big for one).
     chat: None scores each sentence after BOS; "default" or "nosys" scores it as the user's message in the model's
     chat template, "assistant" as the model's reply (see chat_prefix).
+    prefix_token: with chat=None, the token put before each sentence instead of lm-eval's choice (BOS, else EOS).
+    The folder name does not record it.
     Returns (stored scores of the benchmark pairs, accuracy table, output dir)."""
+    if prefix_token is not None and chat is not None:
+        raise ValueError("prefix_token cannot be combined with chat, which has its own prefix")
     suffix = "" if softmax_dtype == "float32" else f"__softmax_{softmax_dtype}"
     if chat is not None:
         if chat not in CHAT_MODES:
@@ -217,6 +221,12 @@ def evaluate(model: str, pairs: pd.DataFrame, results_dir, dtype="float32", devi
                       softmax_dtype=softmax_dtype, parallelize=parallelize and isinstance(pretrained, str))
             if parallelize:
                 require_gpu_only(lm.model)
+        if prefix_token is not None:
+            token_id = lm.tokenizer.convert_tokens_to_ids(prefix_token)
+            if token_id is None or lm.tokenizer.convert_ids_to_tokens(token_id) != prefix_token:
+                raise ValueError(f"the tokenizer has no token {prefix_token!r}")
+            lm.custom_prefix_token_id = token_id
+            print(f"prefix token: {prefix_token!r} (id {lm.prefix_token_id})")
         context = chat_prefix(lm.tokenizer, chat) if chat is not None else ""
         if context:
             print(f"chat prefix ({chat}): {context!r}")

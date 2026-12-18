@@ -29,7 +29,7 @@ from agreement_trees.eval.benchmark import SURFACE_COLUMNS, SURFACE_FILE, pair_f
 from agreement_trees.eval.conllu_spans import Unit, language_of, norm, recase, render
 from agreement_trees.eval.mwt_cache import load_stats
 from agreement_trees.pairs.sentence_text import add_sentence_strings
-from multiblimp.languages import FLATTEN_SPAN_LANGS
+from multiblimp.languages import FLATTEN_SPAN_LANGS, JOIN_SPAN_LANGS
 
 # a plain word that now fuses with its neighbour (a') is merged only where the contraction is the norm: seen at least
 # MERGE_MIN_CONTRACTED times, with the plain sequence at most MERGE_MAX_PLAIN_SHARE of that (de le -> du, but not the
@@ -68,7 +68,7 @@ def hyphen_substitute(surface: str, comps, k: int, new_form: str):
     return surface[:start] + recase(surface[start:end], new_form) + surface[end:]
 
 
-def validate_language(stats, rows):
+def validate_language(stats, rows, join_spans=False):
     """Surface strings for the rows of one language. rows: dicts with i (row id), key ((treebank file, sentence line)),
     tokens, no_space_after, swap_idx (1-based), swap_form, swap_pos. Returns ({i: (sen_str, wrong_sen_str, status)},
     Counter of statuses, ids of the rows with a spacing artifact); rows whose sentence is
@@ -99,6 +99,10 @@ def validate_language(stats, rows):
                             "enclitic_kept")
                 continue
             comps[swap_idx - u.lo] = swap_form
+            if join_spans:
+                wrong = render(units[:k]) + recase(u.form, "".join(comps)) + (" " if u.space else "") + render(units[k + 1:])
+                final[i] = (sen, wrong.strip(), "joined")
+                continue
             pending[i] = ("span", sen, render(units[:k]), render(units[k + 1:]), u, comps)
             continue
         upos = u.upos or r["swap_pos"]
@@ -191,7 +195,7 @@ def validate_frame(frame: pd.DataFrame):
     out["spacing_artifact"] = False
     tally = collections.Counter()
     for lang, rows in by_lang.items():
-        result, counts, artifact = validate_language(load_stats(lang), rows)
+        result, counts, artifact = validate_language(load_stats(lang), rows, lang in JOIN_SPAN_LANGS)
         tally.update(counts)
         for i, (sen, wrong, status) in result.items():
             out.iloc[i, 0], out.iloc[i, 1], out.iloc[i, 2] = sen, wrong, status

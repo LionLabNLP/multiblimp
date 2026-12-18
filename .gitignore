@@ -34,3 +34,4 @@ docs/*
 .Rhistory
 deprel_entropy.csv
 resources/gemini.txt
+hf_token.txt
